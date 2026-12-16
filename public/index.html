@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="id" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AwanDrive — Self-Hosted Open Source Cloud Storage</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif']
+          },
+          colors: {
+            brand: {
+              50: '#eff6ff',
+              100: '#dbeafe',
+              500: '#3b82f6',
+              600: '#2563eb',
+              700: '#1d4ed8'
+            }
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      overflow-x: hidden;
+    }
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: rgba(148, 163, 184, 0.4);
+      border-radius: 9999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: rgba(148, 163, 184, 0.7);
+    }
+    .drop-active {
+      outline: 3px dashed #2563eb;
+      outline-offset: -8px;
+    }
+  </style>
+</head>
+<body class="h-full bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-100 antialiased selection:bg-blue-500 selection:text-white">
+
+  <!-- Hidden File Inputs -->
+  <input id="fileUploadInput" type="file" multiple class="hidden">
+  <input id="folderUploadInput" type="file" webkitdirectory directory multiple class="hidden">
+
+  <!-- AUTH SCREEN (Shown only in Self-Hosted VPS Mode when not logged in) -->
+  <div id="authScreen" class="hidden min-h-full flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-950">
+    <div class="w-full max-w-md bg-white dark:bg-slate-900 rounded-3xl shadow-xl border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-6">
+      <div class="flex items-center gap-3">
+        <div class="w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-md shadow-blue-600/20">
+          <i data-lucide="cloud" class="w-6 h-6"></i>
+        </div>
+        <div>
+          <h1 class="text-xl font-extrabold text-slate-900 dark:text-white">Awan<span class="text-blue-600 dark:text-blue-400">Drive</span></h1>
+          <p class="text-xs text-slate-500 dark:text-slate-400">Self-Hosted Open Source Cloud Server</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 p-1 rounded-2xl bg-slate-100 dark:bg-slate-800">
+        <button id="tabLoginBtn" type="button" class="py-2 rounded-xl text-xs font-bold transition bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-300 shadow-2xs">Masuk</button>
+        <button id="tabRegisterBtn" type="button" class="py-2 rounded-xl text-xs font-bold transition text-slate-500 dark:text-slate-400">Daftar Akun</button>
+      </div>
+
+      <div id="authErrorBox" class="hidden p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs font-medium text-rose-600 dark:text-rose-300"></div>
+
+      <form id="authForm" class="space-y-4">
+        <div id="authNameField" class="hidden">
+          <label for="authNameInput" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Nama Lengkap</label>
+          <input id="authNameInput" type="text" placeholder="Nama Anda" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500">
+        </div>
+        <div>
+          <label for="authEmailInput" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Alamat Email</label>
+          <input id="authEmailInput" type="email" required placeholder="nama@domain.com" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500">
+        </div>
+        <div>
+          <label for="authPasswordInput" class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Kata Sandi</label>
+          <input id="authPasswordInput" type="password" required minlength="6" placeholder="Minimal 6 karakter" class="w-full px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500">
+        </div>
+        <button id="authSubmitBtn" type="submit" class="w-full py-2.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow-md shadow-blue-600/20 transition">
+          Masuk ke Server Cloud
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- MAIN DRIVE APP -->
+  <div id="appRoot" class="h-full flex flex-col overflow-hidden">
+    <!-- Top Header -->
+    <header class="h-16 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-5 flex items-center justify-between gap-3 z-20">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <button id="mobileMenuBtn" type="button" aria-label="Buka Menu" class="lg:hidden p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <i data-lucide="menu" class="w-5 h-5"></i>
+        </button>
+        <button id="logoHomeBtn" type="button" class="flex items-center gap-2.5 text-left group focus:outline-none">
+          <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/20 group-hover:scale-105 transition">
+            <i data-lucide="cloud" class="w-5 h-5"></i>
+          </div>
+          <div class="hidden sm:block">
+            <span class="font-bold text-lg tracking-tight text-slate-900 dark:text-white">Awan<span class="text-blue-600 dark:text-blue-400">Drive</span></span>
+          </div>
+        </button>
+        <span id="modeBadge" class="hidden sm:inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">Open Source</span>
+      </div>
+
+      <!-- Search Bar -->
+      <div class="flex-1 max-w-2xl">
+        <div class="relative flex items-center">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 pointer-events-none"></i>
+          <input id="searchInput" type="text" placeholder="Cari file, folder, atau isi dokumen..." class="w-full pl-10 pr-9 py-2 rounded-2xl bg-slate-100 dark:bg-slate-800/90 border border-transparent focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none transition">
+          <button id="clearSearchBtn" type="button" aria-label="Bersihkan pencarian" class="hidden absolute right-2.5 p-1 rounded-full text-slate-400 hover:text-slate-600 dark:hover:text-slate-200">
+            <i data-lucide="x" class="w-4 h-4"></i>
+          </button>
+        </div>
+      </div>
+
+      <!-- Right Controls -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <button id="openDeployGuideBtn" type="button" title="Panduan Instalasi di PC / Server Sendiri" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold border border-slate-200 dark:border-slate-700 transition">
+          <i data-lucide="rocket" class="w-3.5 h-3.5 text-blue-600 dark:text-blue-400"></i>
+          <span class="hidden md:inline">Pasang Sendiri</span>
+        </button>
+        <button id="quickUploadTopBtn" type="button" class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition">
+          <i data-lucide="upload-cloud" class="w-4 h-4"></i>
+          <span>Unggah</span>
+        </button>
+        <button id="storageInfoTopBtn" type="button" title="Ringkasan Penyimpanan" class="hidden sm:inline-flex p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <i data-lucide="hard-drive" class="w-5 h-5"></i>
+        </button>
+        <button id="themeToggleBtn" type="button" title="Ubah Tema Terang/Gelap" class="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
+          <i id="themeIcon" data-lucide="moon" class="w-5 h-5"></i>
+        </button>
+        <button id="logoutBtn" type="button" title="Keluar Akun" class="hidden p-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition">
+          <i data-lucide="log-out" class="w-5 h-5"></i>
+        </button>
+      </div>
+    </header>
+
+    <!-- Upload Progress Banner (Active during VPS Streaming Uploads) -->
+    <div id="uploadProgressBarWrap" class="hidden bg-blue-600 text-white px-4 py-2 text-xs font-medium flex items-center justify-between gap-3">
+      <span id="uploadProgressLabel" class="truncate">Mengunggah file ke server...</span>
+      <span id="uploadProgressPct" class="font-bold shrink-0">0%</span>
+    </div>
+
+    <!-- Body Container -->
+    <div class="flex-1 flex min-h-0 relative">
+      <!-- Mobile Backdrop -->
+      <div id="sidebarBackdrop" class="hidden fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-30 lg:hidden"></div>
+
+      <!-- Left Sidebar -->
+      <aside id="sidebarPanel" class="fixed lg:static inset-y-0 left-0 w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col justify-between z-40 transform -translate-x-full lg:translate-x-0 transition-transform duration-200 ease-out">
+        <div class="p-4 space-y-5 overflow-y-auto custom-scroll">
+          <!-- Mobile Header inside Drawer -->
+          <div class="flex items-center justify-between lg:hidden pb-2 border-b border-slate-100 dark:border-slate-800">
+            <span class="font-bold text-base text-slate-900 dark:text-white">Menu AwanDrive</span>
+            <button id="closeSidebarBtn" type="button" class="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+
+          <!-- "+ Baru" Dropdown Trigger -->
+          <div class="relative">
+            <button id="newActionBtn" type="button" class="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-semibold text-sm shadow-md shadow-blue-600/20 transition">
+              <i data-lucide="plus" class="w-5 h-5"></i>
+              <span>Baru</span>
+              <i data-lucide="chevron-down" class="w-4 h-4 ml-auto opacity-80"></i>
+            </button>
+
+            <!-- Dropdown Menu -->
+            <div id="newActionMenu" class="hidden absolute left-0 right-0 mt-2 bg-white dark:bg-slate-800 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700 py-1.5 z-50">
+              <button id="menuNewFolderBtn" type="button" class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition">
+                <i data-lucide="folder-plus" class="w-4 h-4 text-amber-500"></i>
+                <span>Folder Baru</span>
+              </button>
+              <button id="menuNewDocBtn" type="button" class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition">
+                <i data-lucide="file-plus-2" class="w-4 h-4 text-blue-500"></i>
+                <span>Dokumen Teks / Catatan</span>
+              </button>
+              <div class="my-1 border-t border-slate-100 dark:border-slate-700"></div>
+              <button id="menuUploadFileBtn" type="button" class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition">
+                <i data-lucide="file-up" class="w-4 h-4 text-emerald-500"></i>
+                <span>Unggah File</span>
+              </button>
+              <button id="menuUploadFolderBtn" type="button" class="w-full px-3.5 py-2.5 text-left text-sm flex items-center gap-2.5 hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 transition">
+                <i data-lucide="folder-up" class="w-4 h-4 text-indigo-500"></i>
+                <span>Unggah Folder</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Primary Nav Links -->
+          <nav id="sidebarNav" class="space-y-1">
+            <button type="button" data-nav="my-drive" class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition">
+              <span class="flex items-center gap-3">
+                <i data-lucide="hard-drive" class="w-4 h-4"></i>
+                <span>Drive Saya</span>
+              </span>
+              <span id="badgeMyDrive" class="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">0</span>
+            </button>
+            <button type="button" data-nav="recent" class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition">
+              <span class="flex items-center gap-3">
+                <i data-lucide="clock" class="w-4 h-4"></i>
+                <span>Terbaru</span>
+              </span>
+            </button>
+            <button type="button" data-nav="starred" class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition">
+              <span class="flex items-center gap-3">
+                <i data-lucide="star" class="w-4 h-4"></i>
+                <span>Berbintang</span>
+              </span>
+              <span id="badgeStarred" class="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">0</span>
+            </button>
+            <button type="button" data-nav="shared" class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition">
+              <span class="flex items-center gap-3">
+                <i data-lucide="users" class="w-4 h-4"></i>
+                <span>Dibagikan</span>
+              </span>
+              <span id="badgeShared" class="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">0</span>
+            </button>
+            <button type="button" data-nav="trash" class="nav-btn w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition">
+              <span class="flex items-center gap-3">
+                <i data-lucide="trash-2" class="w-4 h-4"></i>
+                <span>Sampah</span>
+              </span>
+              <span id="badgeTrash" class="text-xs px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400">0</span>
+            </button>
+          </nav>
+
+          <!-- User Account Card (Shown in VPS mode) -->
+          <div id="userAccountCard" class="hidden p-3 rounded-2xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/70">
+            <p id="userAccountName" class="text-xs font-bold text-slate-800 dark:text-slate-100 truncate"></p>
+            <p id="userAccountEmail" class="text-[11px] text-slate-500 dark:text-slate-400 truncate"></p>
+          </div>
+        </div>
+
+        <!-- Storage Meter Footer -->
+        <div class="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50">
+          <div class="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300 mb-2">
+            <span class="flex items-center gap-1.5">
+              <i data-lucide="database" class="w-3.5 h-3.5 text-blue-600 dark:text-blue-400"></i>
+              <span>Penyimpanan Cloud</span>
+            </span>
+            <span id="storagePercentLabel">0%</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden mb-2">
+            <div id="storageProgressBar" class="h-full bg-gradient-to-r from-blue-600 to-indigo-500 rounded-full transition-all duration-300" style="width: 2%"></div>
+          </div>
+          <p id="storageTextSummary" class="text-xs text-slate-500 dark:text-slate-400 mb-2.5">0 KB dari 100 MB terpakai</p>
+          <button id="openStorageModalBtn" type="button" class="w-full py-1.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-white dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition">
+            Rincian Penyimpanan
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Content Area (Supports Drag & Drop) -->
+      <main id="dropZoneMain" class="flex-1 flex flex-col min-w-0 bg-slate-50 dark:bg-slate-950 relative overflow-hidden">
+        <!-- Drag Overlay Banner -->
+        <div id="dragOverlay" class="hidden absolute inset-3 rounded-3xl bg-blue-600/10 dark:bg-blue-500/15 border-2 border-dashed border-blue-600 dark:border-blue-400 z-30 flex flex-col items-center justify-center pointer-events-none backdrop-blur-[2px]">
+          <div class="w-16 h-16 rounded-2xl bg-blue-600 text-white flex items-center justify-center shadow-lg mb-3">
+            <i data-lucide="upload-cloud" class="w-8 h-8"></i>
+          </div>
+          <p class="text-base font-bold text-blue-700 dark:text-blue-300">Lepaskan file di sini untuk mengunggah</p>
+          <p class="text-xs text-blue-600/80 dark:text-blue-300/80 mt-1">File akan disimpan langsung ke folder aktif</p>
+        </div>
+
+        <!-- Sub-header: Breadcrumbs + View/Sort Controls -->
+        <div class="px-4 sm:px-6 pt-4 pb-3 bg-white/80 dark:bg-slate-900/70 backdrop-blur-sm border-b border-slate-200/80 dark:border-slate-800 flex flex-col gap-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <!-- Breadcrumb / Section Title -->
+            <div id="breadcrumbBar" class="flex items-center flex-wrap gap-1 text-sm font-medium text-slate-700 dark:text-slate-200 min-w-0"></div>
+
+            <!-- Action Controls -->
+            <div class="flex items-center gap-2 shrink-0">
+              <button id="emptyTrashBtn" type="button" class="hidden items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-xs font-semibold border border-rose-200 dark:border-rose-800/60 transition">
+                <i data-lucide="trash" class="w-3.5 h-3.5"></i>
+                <span>Kosongkan Sampah</span>
+              </button>
+
+              <label for="sortSelect" class="sr-only">Urutkan</label>
+              <select id="sortSelect" class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 focus:outline-none focus:border-blue-500">
+                <option value="name-asc">Nama (A - Z)</option>
+                <option value="date-desc" selected>Terakhir Diubah</option>
+                <option value="size-desc">Ukuran Terbesar</option>
+              </select>
+
+              <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700">
+                <button id="viewGridBtn" type="button" title="Tampilan Grid" class="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 transition">
+                  <i data-lucide="layout-grid" class="w-4 h-4"></i>
+                </button>
+                <button id="viewListBtn" type="button" title="Tampilan Daftar" class="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 transition">
+                  <i data-lucide="list" class="w-4 h-4"></i>
+                </button>
+              </div>
+
+              <button id="toggleDetailBtn" type="button" title="Panel Detail" class="p-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-blue-400 transition">
+                <i data-lucide="info" class="w-4 h-4"></i>
+              </button>
+            </div>
+          </div>
+
+          <!-- Filter Chips -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div id="filterChips" class="flex items-center gap-1.5 overflow-x-auto pb-0.5 custom-scroll">
+              <button type="button" data-filter="all" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Semua</button>
+              <button type="button" data-filter="folder" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Folder</button>
+              <button type="button" data-filter="document" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Dokumen</button>
+              <button type="button" data-filter="image" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Gambar</button>
+              <button type="button" data-filter="media" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Audio & Video</button>
+              <button type="button" data-filter="data" class="filter-chip px-3 py-1 rounded-full text-xs font-medium transition whitespace-nowrap">Data & Arsip</button>
+            </div>
+
+            <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+              <span id="itemCountLabel">0 item</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Files Scroll Container -->
+        <div id="filesContainer" class="flex-1 overflow-y-auto p-4 sm:p-6 custom-scroll"></div>
+      </main>
+
+      <!-- Right Detail Panel -->
+      <aside id="detailDrawer" class="hidden w-80 shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex-col justify-between overflow-y-auto custom-scroll z-20">
+        <div id="detailContent" class="p-5"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- MODAL CONTAINER -->
+  <div id="modalBackdrop" class="hidden fixed inset-0 bg-slate-950/60 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div id="modalBox" class="w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden"></div>
+  </div>
+
+  <!-- PREVIEW / EDITOR LARGE MODAL -->
+  <div id="previewBackdrop" class="hidden fixed inset-0 bg-slate-950/75 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-6">
+    <div id="previewBox" class="w-full max-w-4xl max-h-[90vh] bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"></div>
+  </div>
+
+  <!-- TOAST CONTAINER -->
+  <div id="toastContainer" class="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"></div>
+
+  <script>window.AWANDRIVE_SERVER_MODE = true;</script>
+  <script src="/app.js"></script>
+</body>
+</html>

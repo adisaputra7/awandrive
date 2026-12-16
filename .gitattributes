@@ -1,0 +1,6 @@
+# Normalisasi line ending agar skrip shell tetap berjalan di Linux/Docker
+# walaupun repositori di-clone dari Windows.
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.jpg binary

@@ -1,0 +1,33 @@
+{
+  "name": "awandrive",
+  "version": "1.0.0",
+  "description": "Self-hosted open-source cloud storage & file drive platform for VPS (Zero external dependencies, Node.js 18+ & Docker ready).",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test tests/api.test.js"
+  },
+  "keywords": [
+    "cloud-storage",
+    "self-hosted",
+    "google-drive-alternative",
+    "file-manager",
+    "vps",
+    "open-source",
+    "nodejs",
+    "docker"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/adisaputra7/awandrive.git"
+  },
+  "homepage": "https://github.com/adisaputra7/awandrive#readme",
+  "bugs": {
+    "url": "https://github.com/adisaputra7/awandrive/issues"
+  }
+}

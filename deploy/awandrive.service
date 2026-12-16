@@ -1,0 +1,24 @@
+[Unit]
+Description=AwanDrive Self-Hosted Cloud Storage
+After=network.target
+
+[Service]
+Type=simple
+User=awandrive
+Group=awandrive
+WorkingDirectory=/opt/awandrive
+EnvironmentFile=/opt/awandrive/.env
+ExecStart=/usr/bin/node /opt/awandrive/src/server.js
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=awandrive
+
+# Security Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
