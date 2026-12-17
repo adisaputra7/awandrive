@@ -1,10 +1,14 @@
+# Contoh reverse proxy Nginx untuk AwanDrive.
+# Set TRUST_PROXY=true dan HOST=127.0.0.1 di .env AwanDrive.
 server {
     listen 80;
     server_name drive.contohdomain.com;
 
-    # Izinkan unggah file berukuran besar hingga 1 GB (sesuaikan dengan MAX_UPLOAD_MB)
-    client_max_body_size 1024M;
+    # Sesuaikan dengan MAX_UPLOAD_MB
+    client_max_body_size 2G;
+    # Alirkan unggahan langsung ke AwanDrive tanpa buffer di disk Nginx
     proxy_request_buffering off;
+    proxy_buffering off;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -13,7 +17,7 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
     }
 }

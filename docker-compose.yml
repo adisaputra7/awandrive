@@ -1,6 +1,7 @@
 services:
   awandrive:
     build: .
+    image: awandrive:latest
     container_name: awandrive
     restart: unless-stopped
     ports:
@@ -9,9 +10,13 @@ services:
       - PORT=3000
       - HOST=0.0.0.0
       - DATA_DIR=/app/data
-      - JWT_SECRET=${JWT_SECRET:-}
       - DEFAULT_QUOTA_MB=${DEFAULT_QUOTA_MB:-5120}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-1024}
       - ALLOW_REGISTRATION=${ALLOW_REGISTRATION:-true}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - COOKIE_SECURE=${COOKIE_SECURE:-auto}
+      - TRASH_RETENTION_DAYS=${TRASH_RETENTION_DAYS:-30}
     volumes:
       - ./data:/app/data
+    # AwanDrive typically uses < 20 MB RAM; this limit is a safety net.
+    mem_limit: 256m

@@ -1,6 +1,9 @@
+# Unit systemd AwanDrive (dibuat otomatis oleh deploy/install.sh).
+# Pemasangan manual: salin ke /etc/systemd/system/ lalu `systemctl enable --now awandrive`.
 [Unit]
-Description=AwanDrive Self-Hosted Cloud Storage
-After=network.target
+Description=AwanDrive self-hosted cloud drive
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
@@ -8,17 +11,33 @@ User=awandrive
 Group=awandrive
 WorkingDirectory=/opt/awandrive
 EnvironmentFile=/opt/awandrive/.env
-ExecStart=/usr/bin/node /opt/awandrive/src/server.js
+ExecStart=/opt/awandrive/awandrive
 Restart=on-failure
-RestartSec=5
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=awandrive
+RestartSec=3
 
-# Security Hardening
 NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/awandrive/data
+ProtectHome=true
 PrivateTmp=true
-ProtectSystem=full
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

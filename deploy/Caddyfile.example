@@ -1,0 +1,9 @@
+# Contoh Caddy — HTTPS otomatis (Let's Encrypt) tanpa konfigurasi tambahan.
+# Set TRUST_PROXY=true dan HOST=127.0.0.1 di .env AwanDrive.
+drive.contohdomain.com {
+	encode zstd gzip
+	request_body {
+		max_size 2GB
+	}
+	reverse_proxy 127.0.0.1:3000
+}
