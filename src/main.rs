@@ -10,13 +10,13 @@ mod mime;
 mod share;
 mod util;
 
-use axum::extract::{DefaultBodyLimit, Request};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Request, State};
 use axum::http::{header, HeaderValue};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
-use std::net::SocketAddr;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Semaphore;
@@ -26,18 +26,36 @@ pub struct AppState {
     pub db: db::Db,
     pub limiter: auth::RateLimiter,
     pub hash_permits: Semaphore,
+    pub search_permits: Semaphore,
+    /// Full item listings in flight. Each holds the user's whole list (a few MB for thousands of
+    /// items) until it is serialised; without a bound, a burst of requests multiplies that.
+    pub list_permits: Semaphore,
+    pub inflight: files::Inflight,
     pub dummy_hash: std::sync::OnceLock<String>,
     pub assets: assets::Assets,
 }
+
+/// Connections allowed at once. Beyond this new connections are closed immediately, which keeps
+/// memory and file descriptors bounded under floods (each idle connection costs a few KB).
+const MAX_CONNECTIONS: usize = 1024;
+/// A client must send complete request headers within this time, also between keep-alive
+/// requests. Defeats slowloris-style attacks and reaps idle connections.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a shutdown waits for in-flight requests (e.g. downloads) before giving up.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 const APP_CSP: &str =
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
 media-src 'self' blob:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; \
 frame-ancestors 'none'; manifest-src 'self'";
 
-async fn security_headers(req: Request, next: Next) -> Response {
+async fn security_headers(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let https = auth::is_https(&state, req.headers());
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    if https {
+        h.insert("strict-transport-security", HeaderValue::from_static("max-age=15552000"));
+    }
     if !h.contains_key("content-security-policy") {
         h.insert("content-security-policy", HeaderValue::from_static(APP_CSP));
     }
@@ -75,6 +93,10 @@ fn router(state: Arc<AppState>) -> Router {
             "/files/{id}/content",
             get(files::get_content).merge(put(files::put_content).layer(DefaultBodyLimit::max(4 * 1024 * 1024))),
         )
+        .route(
+            "/files/{id}/thumb",
+            get(files::get_thumb).merge(put(files::put_thumb).layer(DefaultBodyLimit::max(files::THUMB_MAX))),
+        )
         .route("/admin/users", get(api::admin_list_users).post(api::admin_create_user))
         .route("/admin/users/{id}", axum::routing::patch(api::admin_patch_user).delete(api::admin_delete_user))
         .fallback(|| async { util::ApiError::not_found("Endpoint API tidak ditemukan.") });
@@ -84,10 +106,11 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/s/{token}", get(share::share_page))
         .route("/s/{token}/raw", get(share::share_raw))
         .route("/s/{token}/download", get(share::share_download))
+        .route("/s/{token}/d/{folder}", get(share::share_subfolder))
         .route("/s/{token}/f/{child}", get(share::share_child))
         .fallback(get(assets::serve))
         .layer(DefaultBodyLimit::max(256 * 1024))
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers))
         .with_state(state)
 }
 
@@ -112,17 +135,22 @@ async fn maintenance(state: Arc<AppState>) {
                 drop(stmt);
                 let mut files = Vec::new();
                 for (owner, id) in rows {
-                    let (_, f) = db::delete_items(c, &owner, &[id])?;
-                    files.extend(f);
+                    files.extend(db::delete_items(c, &owner, &[id])?.files);
                 }
                 Ok(files)
             })
             .await;
         if let Ok(files) = res {
-            for f in files {
-                let _ = tokio::fs::remove_file(files::disk_path(&state, &f)).await;
-            }
+            files::remove_blobs(&state, files).await;
         }
+        // Keep query plans fresh and the WAL file from growing between restarts.
+        let _ = state
+            .db
+            .call(|c| {
+                c.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);")?;
+                Ok(())
+            })
+            .await;
         // Remove abandoned temporary upload files older than one day.
         if let Ok(mut rd) = tokio::fs::read_dir(&state.cfg.uploads_dir).await {
             while let Ok(Some(entry)) = rd.next_entry().await {
@@ -210,6 +238,9 @@ async fn run(cfg: config::Config) {
         dummy_hash: std::sync::OnceLock::new(),
         limiter: auth::RateLimiter::new(Duration::from_secs(15 * 60)),
         hash_permits: Semaphore::new(2),
+        search_permits: Semaphore::new(2),
+        list_permits: Semaphore::new(4),
+        inflight: files::Inflight::default(),
         assets: assets::Assets::load(),
         db: database,
         cfg,
@@ -231,11 +262,70 @@ async fn run(cfg: config::Config) {
     eprintln!(" Data      : {}", state.cfg.data_dir.display());
     eprintln!("====================================================");
 
-    let app = router(state);
-    if let Err(e) = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-    {
-        eprintln!("[awandrive] server error: {e}");
+    let db = state.db.clone();
+    serve(listener, router(state)).await;
+    // Fold the WAL back into the main database file so a copy of `data/` is a complete backup.
+    let _ = db
+        .call(|c| {
+            c.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(())
+        })
+        .await;
+    eprintln!("[awandrive] berhenti.");
+}
+
+fn is_connection_error(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(e.kind(), ConnectionRefused | ConnectionAborted | ConnectionReset)
+}
+
+/// Accept loop with the limits `axum::serve` doesn't offer: header read timeout, a connection cap,
+/// backoff when the process runs out of file descriptors, and a bounded graceful shutdown.
+async fn serve(listener: tokio::net::TcpListener, app: Router) {
+    let mut http = hyper::server::conn::http1::Builder::new();
+    http.timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).max_buf_size(64 * 1024);
+    let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+    let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let shutdown = shutdown_signal();
+    tokio::pin!(shutdown);
+
+    loop {
+        let (stream, peer) = tokio::select! {
+            res = listener.accept() => match res {
+                Ok(conn) => conn,
+                Err(e) if is_connection_error(&e) => continue,
+                Err(e) => {
+                    // Typically EMFILE: back off instead of spinning at 100% CPU.
+                    eprintln!("[awandrive] gagal menerima koneksi: {e}");
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+            },
+            _ = &mut shutdown => break,
+        };
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            drop(stream); // over capacity: refuse fast rather than queue unbounded work
+            continue;
+        };
+        let _ = stream.set_nodelay(true);
+        let router = app.clone();
+        let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+            req.extensions_mut().insert(ConnectInfo(peer));
+            let mut router = router.clone();
+            async move { tower_service::Service::call(&mut router, req).await }
+        });
+        let conn = graceful.watch(http.serve_connection(TokioIo::new(stream), service));
+        tokio::spawn(async move {
+            let _ = conn.await;
+            drop(permit);
+        });
+    }
+
+    drop(listener);
+    tokio::select! {
+        _ = graceful.shutdown() => {}
+        _ = tokio::time::sleep(SHUTDOWN_GRACE) => {
+            eprintln!("[awandrive] masih ada transfer berjalan; dihentikan setelah {}s.", SHUTDOWN_GRACE.as_secs());
+        }
     }
 }

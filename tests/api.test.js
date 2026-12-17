@@ -232,7 +232,13 @@ test('AwanDrive v2 server', async (t) => {
     const b = await (await admin.upload('dua.bin', Buffer.alloc(2000))).json();
     const ids = [a.item.id, b.item.id];
     assert.equal((await admin.json('POST', '/api/items/bulk', { ids, action: 'move', parentId: folderId })).status, 200);
-    assert.equal((await admin.json('POST', '/api/items/bulk', { ids, action: 'star' })).status, 200);
+    const starred = await admin.json('POST', '/api/items/bulk', { ids, action: 'star' });
+    assert.equal(starred.status, 200);
+    // the response carries the changed rows so clients can update locally without a full reload
+    assert.equal(starred.data.changed, 2);
+    assert.deepEqual(starred.data.items.map((i) => i.id).sort(), [...ids].sort());
+    assert.ok(starred.data.items.every((i) => i.starred));
+    assert.deepEqual(starred.data.removed, []);
     let { data } = await admin.json('GET', '/api/items');
     assert.ok(data.items.filter((i) => ids.includes(i.id)).every((i) => i.parentId === folderId && i.starred));
     const cyc = await admin.json('PATCH', `/api/items/${folderId}`, { parentId: folderId });
@@ -325,4 +331,166 @@ test('v1 data (db.json + Node.js scrypt hashes) is imported automatically', asyn
   assert.equal((await fetch(`${srv.base}/s/tokenLamaYangPanjang123/download`)).status, 200, 'old share links keep working');
   // Second login works with the transparently upgraded Argon2 hash.
   assert.equal((await client(srv.base).json('POST', '/api/auth/login', { email: 'lama@contoh.id', password: 'passwordLama1' })).status, 200);
+});
+
+// ---------------------------------------------------------------------------------------------
+// 2.1 hardening: proxy-aware rate limiting, share liveness, quota races, edit conflicts, thumbnails
+// ---------------------------------------------------------------------------------------------
+test('AwanDrive 2.1 hardening', async (t) => {
+  const srv = await startServer({ TRUST_PROXY: 'true', DEFAULT_QUOTA_MB: '10' });
+  t.after(async () => { await srv.stop(); fs.rmSync(srv.dir, { recursive: true, force: true }); });
+  const owner = client(srv.base);
+  const reg = await owner.json('POST', '/api/auth/register', { name: 'Dewi', email: 'dewi@contoh.id', password: 'passwordAman123' });
+  assert.equal(reg.status, 201);
+  const upload = async (c, name, body, headers = {}) => (await c.upload(name, body, headers)).json();
+  const mkdir = async (name, parentId) => (await owner.json('POST', '/api/folders', { name, parentId })).data.item;
+
+  await t.test('rate limiter keys on the right-most X-Forwarded-For entry (spoofed headers ignored)', async () => {
+    const c = client(srv.base);
+    let last;
+    for (let i = 0; i < 31; i++) {
+      last = await c.json('POST', '/api/auth/login', { email: `acak${i}@contoh.id`, password: 'salah-salah' }, {
+        headers: { 'X-Real-IP': `10.9.0.${i}`, 'X-Forwarded-For': `172.16.0.${i}, 203.0.113.50` }
+      });
+    }
+    assert.equal(last.status, 429, 'forged X-Real-IP / left-most XFF must not reset the limit');
+    const other = await c.json('POST', '/api/auth/login', { email: 'acak@contoh.id', password: 'salah-salah' }, { headers: { 'X-Forwarded-For': '203.0.113.51' } });
+    assert.equal(other.status, 401, 'a different client address is unaffected');
+  });
+
+  await t.test('HSTS is sent only when the trusted proxy reports HTTPS', async () => {
+    const plain = await fetch(srv.base + '/api/health');
+    assert.equal(plain.headers.get('strict-transport-security'), null);
+    const tls = await fetch(srv.base + '/api/health', { headers: { 'X-Forwarded-Proto': 'https' } });
+    assert.match(tls.headers.get('strict-transport-security'), /max-age=\d+/);
+  });
+
+  await t.test('share links die when a parent folder is trashed and come back on restore', async () => {
+    const box = await mkdir('Pribadi');
+    const inner = await mkdir('Dalam', box.id);
+    const f = await upload(owner, 'gaji.txt', 'rahasia', { 'X-Parent-Id': inner.id });
+    const token = (await owner.json('PATCH', `/api/items/${f.item.id}`, { shared: true })).data.item.shareToken;
+    assert.equal((await fetch(`${srv.base}/s/${token}/download`)).status, 200);
+    await owner.json('PATCH', `/api/items/${box.id}`, { trashed: true });
+    for (const p of ['', '/raw', '/download']) assert.equal((await fetch(`${srv.base}/s/${token}${p}`)).status, 404, `/s/<token>${p}`);
+    await owner.json('PATCH', `/api/items/${box.id}`, { trashed: false });
+    assert.equal((await fetch(`${srv.base}/s/${token}/download`)).status, 200);
+  });
+
+  await t.test('restoring an item whose grand-parent is still trashed moves it to the root', async () => {
+    const a = await mkdir('A');
+    const b = await mkdir('B', a.id);
+    const f = await upload(owner, 'x.txt', 'x', { 'X-Parent-Id': b.id });
+    await owner.json('POST', '/api/items/bulk', { ids: [f.item.id], action: 'trash' });
+    await owner.json('PATCH', `/api/items/${a.id}`, { trashed: true });
+    const r = await owner.json('PATCH', `/api/items/${f.item.id}`, { trashed: false });
+    assert.equal(r.data.item.parentId, null);
+    const into = await owner.json('PATCH', `/api/items/${f.item.id}`, { parentId: b.id });
+    assert.equal(into.status, 400, 'cannot move into a folder that sits inside the trash');
+  });
+
+  await t.test('shared folders can be browsed into subfolders, but never outside the share', async () => {
+    const root = await mkdir('Publik');
+    const sub = await mkdir('Foto', root.id);
+    const deep = await upload(owner, 'pantai.txt', 'ombak', { 'X-Parent-Id': sub.id });
+    const outside = await upload(owner, 'luar.txt', 'jangan');
+    const token = (await owner.json('PATCH', `/api/items/${root.id}`, { shared: true })).data.item.shareToken;
+    const rootPage = await (await fetch(`${srv.base}/s/${token}`)).text();
+    assert.match(rootPage, new RegExp(`/s/${token}/d/${sub.id}`));
+    const subPage = await fetch(`${srv.base}/s/${token}/d/${sub.id}`);
+    assert.equal(subPage.status, 200);
+    const html = await subPage.text();
+    assert.match(html, /pantai\.txt/);
+    assert.match(html, /share-crumbs/);
+    const dl = await fetch(`${srv.base}/s/${token}/f/${deep.item.id}`);
+    assert.equal(await dl.text(), 'ombak');
+    assert.match(dl.headers.get('content-disposition'), /^attachment/);
+    const view = await fetch(`${srv.base}/s/${token}/f/${deep.item.id}?view=1`);
+    assert.match(view.headers.get('content-disposition'), /^inline/);
+    assert.match(view.headers.get('content-security-policy'), /sandbox/);
+    assert.equal((await fetch(`${srv.base}/s/${token}/f/${outside.item.id}`)).status, 404, 'files outside the shared folder');
+    assert.equal((await fetch(`${srv.base}/s/${token}/d/${root.id}`)).status, 404);
+    await owner.json('PATCH', `/api/items/${sub.id}`, { trashed: true });
+    assert.equal((await fetch(`${srv.base}/s/${token}/f/${deep.item.id}`)).status, 404, 'behind a trashed subfolder');
+    assert.equal((await fetch(`${srv.base}/s/${token}/d/${sub.id}`)).status, 404);
+  });
+
+  await t.test('disabling an account also disables its public links', async () => {
+    const adminMade = await owner.json('POST', '/api/admin/users', { name: 'Rudi', email: 'rudi@contoh.id', password: 'rudiAman1234' });
+    const rudi = client(srv.base);
+    await rudi.json('POST', '/api/auth/login', { email: 'rudi@contoh.id', password: 'rudiAman1234' });
+    const f = await upload(rudi, 'pengumuman.txt', 'halo');
+    const token = (await rudi.json('PATCH', `/api/items/${f.item.id}`, { shared: true })).data.item.shareToken;
+    assert.equal((await fetch(`${srv.base}/s/${token}`)).status, 200);
+    await owner.json('PATCH', `/api/admin/users/${adminMade.data.user.id}`, { disabled: true });
+    assert.equal((await fetch(`${srv.base}/s/${token}/download`)).status, 404);
+    await owner.json('PATCH', `/api/admin/users/${adminMade.data.user.id}`, { disabled: false });
+    assert.equal((await fetch(`${srv.base}/s/${token}/download`)).status, 200);
+  });
+
+  await t.test('parallel uploads can never jointly exceed the quota', async () => {
+    const c = client(srv.base);
+    await owner.json('POST', '/api/admin/users', { name: 'Kuota', email: 'kuota@contoh.id', password: 'kuotaAman123', quotaMb: 10 });
+    await c.json('POST', '/api/auth/login', { email: 'kuota@contoh.id', password: 'kuotaAman123' });
+    const chunk = Buffer.alloc(3 * 1024 * 1024, 7);
+    const statuses = await Promise.all([0, 1, 2, 3, 4, 5].map((i) => c.upload(`p${i}.bin`, chunk).then((r) => r.status, () => 'reset')));
+    assert.ok(statuses.filter((s) => s === 201).length <= 3, `statuses: ${statuses}`);
+    const me = await c.json('GET', '/api/auth/me');
+    assert.ok(me.data.usedBytes <= me.data.quotaBytes, `used ${me.data.usedBytes} > quota ${me.data.quotaBytes}`);
+  });
+
+  await t.test('editor refuses to overwrite a newer version (409) and stars do not bump "modified"', async () => {
+    const f = await upload(owner, 'rapat.md', '# Rapat');
+    const base = f.item.updatedAt;
+    const starred = await owner.json('PATCH', `/api/items/${f.item.id}`, { starred: true, description: 'catatan' });
+    assert.equal(starred.data.item.updatedAt, base, 'metadata changes keep updatedAt');
+    const first = await owner.json('PUT', `/api/files/${f.item.id}/content`, { content: '# Rapat\n\nversi A', baseUpdatedAt: base });
+    assert.equal(first.status, 200);
+    assert.ok(first.data.item.updatedAt > base);
+    const stale = await owner.json('PUT', `/api/files/${f.item.id}/content`, { content: '# Rapat\n\nversi B', baseUpdatedAt: base });
+    assert.equal(stale.status, 409);
+    assert.equal(await (await owner.req('GET', `/api/files/${f.item.id}/content`)).text(), '# Rapat\n\nversi A');
+    const forced = await owner.json('PUT', `/api/files/${f.item.id}/content`, { content: 'versi B' });
+    assert.equal(forced.status, 200, 'omitting baseUpdatedAt overwrites deliberately');
+    const tmp = fs.readdirSync(path.join(srv.dir, 'uploads')).filter((n) => n.startsWith('.tmp-'));
+    assert.deepEqual(tmp, [], 'no temp files left behind');
+  });
+
+  await t.test('browser-generated thumbnails are validated, served sandboxed and deleted with the file', async () => {
+    const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8cf00000301010018dd8db40000000049454e44ae426082', 'hex');
+    const img = await upload(owner, 'foto.png', PNG);
+    const txt = await upload(owner, 'bukan-gambar.txt', 'teks');
+    const put = (id, body) => owner.req('PUT', `/api/files/${id}/thumb`, body, { headers: { 'Content-Type': 'application/octet-stream' } });
+    assert.equal((await put(img.item.id, Buffer.from('<svg onload="alert(1)"/>'))).status, 400, 'non-image bytes are rejected');
+    assert.equal((await put(txt.item.id, PNG)).status, 400, 'only image items get thumbnails');
+    assert.equal((await put(img.item.id, Buffer.concat([PNG, Buffer.alloc(300 * 1024)]))).status, 413);
+    assert.equal((await owner.req('GET', `/api/files/${img.item.id}/thumb`)).status, 404);
+    assert.equal((await put(img.item.id, PNG)).status, 200);
+    const list = await owner.json('GET', '/api/items');
+    assert.equal(list.data.items.find((i) => i.id === img.item.id).hasThumb, true);
+    const th = await owner.req('GET', `/api/files/${img.item.id}/thumb`);
+    assert.equal(th.status, 200);
+    assert.equal(th.headers.get('content-type'), 'image/png');
+    assert.match(th.headers.get('content-security-policy'), /sandbox/);
+    assert.equal((await owner.req('GET', `/api/files/${img.item.id}/thumb`, undefined, { headers: { 'If-None-Match': th.headers.get('etag') } })).status, 304);
+    const stranger = client(srv.base);
+    await stranger.json('POST', '/api/auth/login', { email: 'rudi@contoh.id', password: 'rudiAman1234' });
+    assert.equal((await stranger.req('GET', `/api/files/${img.item.id}/thumb`)).status, 404, 'thumbnails are private');
+    const thumbs = () => fs.readdirSync(path.join(srv.dir, 'uploads')).filter((n) => n.endsWith('.thumb'));
+    assert.equal(thumbs().length, 1);
+    await owner.json('DELETE', `/api/items/${img.item.id}`);
+    assert.equal(thumbs().length, 0);
+  });
+
+  await t.test('item listing is gzip-compressed for clients that accept it', async () => {
+    const res = await owner.req('GET', '/api/items', undefined, { headers: { 'Accept-Encoding': 'gzip' } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-encoding'), 'gzip');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    const data = await res.json();
+    assert.ok(Array.isArray(data.items) && data.items.length > 0);
+    assert.equal(typeof data.usedBytes, 'number');
+    const plain = await owner.req('GET', '/api/items', undefined, { headers: { 'Accept-Encoding': 'identity' } });
+    assert.equal(plain.headers.get('content-encoding'), null);
+  });
 });

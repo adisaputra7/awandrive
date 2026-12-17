@@ -11,7 +11,7 @@ use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode};
 use rusqlite::{params, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -132,7 +132,8 @@ pub fn clear_cookie() -> String {
     format!("{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
 }
 
-fn is_https(state: &AppState, headers: &HeaderMap) -> bool {
+/// True when the request reached our trusted reverse proxy over HTTPS.
+pub fn is_https(state: &AppState, headers: &HeaderMap) -> bool {
     state.cfg.trust_proxy
         && headers
             .get("x-forwarded-proto")
@@ -260,27 +261,69 @@ pub fn origin_allowed(state: &AppState, headers: &HeaderMap) -> bool {
     hosts.iter().any(|h| h.eq_ignore_ascii_case(authority))
 }
 
+/// Parses an address as written by proxies: "1.2.3.4", "1.2.3.4:5678", "::1" or "[::1]:5678".
+fn parse_ip(raw: &str) -> Option<IpAddr> {
+    let raw = raw.trim();
+    raw.parse::<IpAddr>()
+        .ok()
+        .or_else(|| raw.parse::<std::net::SocketAddr>().ok().map(|s| s.ip()))
+        .map(|ip| ip.to_canonical())
+}
+
+/// Resolves the real client address.
+///
+/// Every proxy appends the address it received the request from to `X-Forwarded-For`, so with
+/// `hops` trusted proxies in front of us the client is the `hops`-th entry **from the right**.
+/// Everything further left was supplied by the client and can be forged, and so can `X-Real-IP`
+/// when the proxy (e.g. Caddy) passes client headers through untouched. Taking the left-most entry
+/// or preferring `X-Real-IP` would let an attacker bypass the login rate limiter.
 pub fn client_ip(state: &AppState, headers: &HeaderMap, peer: IpAddr) -> String {
     if state.cfg.trust_proxy {
-        if let Some(ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-            return ip.trim().to_string();
+        let xff: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
+        if let Some(ip) = forwarded_client(&xff, state.cfg.proxy_hops) {
+            return ip.to_string();
         }
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff.split(',').next() {
-                return first.trim().to_string();
-            }
+        if let Some(ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()).and_then(parse_ip) {
+            return ip.to_string();
         }
     }
-    peer.to_string()
+    peer.to_canonical().to_string()
+}
+
+/// Picks the client from `X-Forwarded-For` header values: the `hops`-th entry from the right, or the
+/// left-most one when the chain is shorter than configured (the request skipped an outer proxy, so
+/// the inner proxy recorded the real peer). Counts first and then walks again, so a client stuffing
+/// thousands of entries into the header costs no allocation.
+fn forwarded_client(values: &[&str], hops: usize) -> Option<IpAddr> {
+    let entries = || values.iter().flat_map(|v| v.split(',')).map(str::trim).filter(|s| !s.is_empty());
+    let idx = entries().count().checked_sub(1)?.saturating_sub(hops.max(1) - 1);
+    entries().nth(idx).and_then(parse_ip)
+}
+
+/// Rate-limit key for an address. IPv6 clients usually control a whole /64, so we limit per /64
+/// instead of per address; otherwise rotating addresses would defeat the limiter.
+pub fn ip_rate_key(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => ip.to_string(),
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Login rate limiting (in-memory sliding window)
 // ---------------------------------------------------------------------------
 
+/// Hard cap on tracked keys. Each key keeps at most `MAX_HITS_PER_KEY` timestamps, so the limiter
+/// can never use more than a few MB, even when flooded with random emails or addresses.
+const MAX_KEYS: usize = 20_000;
+const MAX_HITS_PER_KEY: usize = 64;
+
 pub struct RateLimiter {
     window: Duration,
-    hits: Mutex<HashMap<String, Vec<Instant>>>,
+    hits: Mutex<HashMap<String, VecDeque<Instant>>>,
 }
 
 impl RateLimiter {
@@ -289,14 +332,20 @@ impl RateLimiter {
     }
 
     /// Returns Some(seconds_to_wait) if the key exceeded `max` failures in the window.
+    /// Read-only for unknown keys: checking never allocates.
     pub fn check(&self, key: &str, max: usize) -> Option<u64> {
         let mut map = self.hits.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
-        let list = map.entry(key.to_string()).or_default();
-        list.retain(|t| now.duration_since(*t) < self.window);
+        let list = map.get_mut(key)?;
+        while list.front().is_some_and(|t| now.duration_since(*t) >= self.window) {
+            list.pop_front();
+        }
+        if list.is_empty() {
+            map.remove(key);
+            return None;
+        }
         if list.len() >= max {
-            let oldest = list[0];
-            let wait = self.window.saturating_sub(now.duration_since(oldest));
+            let wait = self.window.saturating_sub(now.duration_since(list[0]));
             return Some(wait.as_secs().max(1));
         }
         None
@@ -304,7 +353,23 @@ impl RateLimiter {
 
     pub fn record_failure(&self, key: &str) {
         let mut map = self.hits.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(key.to_string()).or_default().push(Instant::now());
+        let now = Instant::now();
+        if map.len() >= MAX_KEYS && !map.contains_key(key) {
+            let window = self.window;
+            map.retain(|_, v| v.back().is_some_and(|t| now.duration_since(*t) < window));
+            if map.len() >= MAX_KEYS {
+                // Under a flood: forget an arbitrary tenth of the keys (amortised O(1) per insert).
+                let drop: Vec<String> = map.keys().take(MAX_KEYS / 10).cloned().collect();
+                for k in drop {
+                    map.remove(&k);
+                }
+            }
+        }
+        let list = map.entry(key.to_string()).or_default();
+        if list.len() >= MAX_HITS_PER_KEY {
+            list.pop_front();
+        }
+        list.push_back(now);
     }
 
     pub fn clear(&self, key: &str) {
@@ -315,9 +380,17 @@ impl RateLimiter {
         let mut map = self.hits.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         map.retain(|_, v| {
-            v.retain(|t| now.duration_since(*t) < self.window);
+            while v.front().is_some_and(|t| now.duration_since(*t) >= self.window) {
+                v.pop_front();
+            }
             !v.is_empty()
         });
+        map.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.hits.lock().unwrap().len()
     }
 }
 
@@ -334,6 +407,34 @@ pub fn too_many(wait: u64) -> ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_ip_formats() {
+        let ip = |s: &str| parse_ip(s).map(|i| i.to_string());
+        assert_eq!(ip(" 203.0.113.9 "), Some("203.0.113.9".into()));
+        assert_eq!(ip("203.0.113.9:5123"), Some("203.0.113.9".into()));
+        assert_eq!(ip("[2001:db8::1]:443"), Some("2001:db8::1".into()));
+        assert_eq!(ip("2001:db8::1"), Some("2001:db8::1".into()));
+        // IPv4-mapped IPv6 is the same client as plain IPv4
+        assert_eq!(ip("::ffff:198.51.100.7"), Some("198.51.100.7".into()));
+        assert_eq!(ip("unknown"), None);
+        assert_eq!(ip(""), None);
+        assert_eq!(ip_rate_key("198.51.100.7"), "198.51.100.7");
+    }
+
+    #[test]
+    fn forwarded_for_trusts_only_our_proxies() {
+        let pick = |vals: &[&str], hops| forwarded_client(vals, hops).map(|i| i.to_string());
+        // one proxy: the right-most entry, whatever the client wrote to the left of it
+        assert_eq!(pick(&["6.6.6.6, 203.0.113.9"], 1), Some("203.0.113.9".into()));
+        // header repeated: entries of all copies count, in order
+        assert_eq!(pick(&["6.6.6.6", "203.0.113.9"], 1), Some("203.0.113.9".into()));
+        // Cloudflare -> Nginx: the client is the second entry from the right
+        assert_eq!(pick(&["6.6.6.6, 203.0.113.9, 172.70.1.1"], 2), Some("203.0.113.9".into()));
+        // chain shorter than configured: the left-most entry is what the inner proxy saw
+        assert_eq!(pick(&["203.0.113.9"], 2), Some("203.0.113.9".into()));
+        assert_eq!(pick(&["", " , "], 1), None);
+    }
 
     #[test]
     fn argon2_roundtrip() {
@@ -366,5 +467,30 @@ mod tests {
         assert!(rl.check("k", 3).is_some());
         rl.clear("k");
         assert!(rl.check("k", 3).is_none());
+    }
+
+    #[test]
+    fn limiter_memory_is_bounded() {
+        let rl = RateLimiter::new(Duration::from_secs(60));
+        assert!(rl.check("never-seen", 1).is_none());
+        assert_eq!(rl.len(), 0, "check must not allocate entries");
+        for i in 0..(MAX_KEYS + 500) {
+            rl.record_failure(&format!("email:{i}@x.id"));
+        }
+        assert!(rl.len() <= MAX_KEYS);
+        for _ in 0..(MAX_HITS_PER_KEY * 2) {
+            rl.record_failure("hot");
+        }
+        assert_eq!(rl.hits.lock().unwrap()["hot"].len(), MAX_HITS_PER_KEY);
+    }
+
+    #[test]
+    fn ipv6_is_limited_per_64() {
+        assert_eq!(ip_rate_key("2001:db8:1:2:aaaa::1"), ip_rate_key("2001:db8:1:2:bbbb::9"));
+        assert_ne!(ip_rate_key("2001:db8:1:2::1"), ip_rate_key("2001:db8:1:3::1"));
+        assert_eq!(ip_rate_key("203.0.113.7"), "203.0.113.7");
+        assert_eq!(parse_ip("[::ffff:1.2.3.4]:80").unwrap().to_string(), "1.2.3.4");
+        assert_eq!(parse_ip("10.0.0.1:443").unwrap().to_string(), "10.0.0.1");
+        assert!(parse_ip("bukan-ip").is_none());
     }
 }

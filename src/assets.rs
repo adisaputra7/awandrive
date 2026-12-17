@@ -1,7 +1,7 @@
 //! Embedded static frontend assets (compiled into the binary, gzip-compressed once at startup).
 
 use crate::AppState;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
@@ -67,8 +67,8 @@ const FILES: &[Embedded] = &[
 pub struct Asset {
     mime: &'static str,
     file: &'static str,
-    raw: Vec<u8>,
-    gz: Vec<u8>,
+    raw: Bytes,
+    gz: Bytes,
     etag: String,
     immutable: bool,
 }
@@ -98,18 +98,11 @@ impl Assets {
             let raw = render(f.file, f.bytes);
             let gz = gzip(&raw);
             let etag = format!("\"{}-{:x}\"", env!("CARGO_PKG_VERSION"), raw.len());
+            let (raw, gz) = (Bytes::from(raw), Bytes::from(gz));
             map.insert(f.path, Asset { mime: f.mime, file: f.file, raw, gz, etag, immutable: f.immutable });
         }
         Self { map }
     }
-}
-
-fn accepts_gzip(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.split(',').any(|p| p.trim().starts_with("gzip")))
-        .unwrap_or(false)
 }
 
 pub async fn serve(State(state): State<Arc<AppState>>, uri: Uri, headers: HeaderMap) -> Response {
@@ -145,7 +138,8 @@ pub async fn serve(State(state): State<Arc<AppState>>, uri: Uri, headers: Header
         .header(header::CACHE_CONTROL, cache)
         .header(header::ETAG, &asset.etag)
         .header(header::VARY, "Accept-Encoding");
-    if accepts_gzip(&headers) {
+    // `Bytes` clones are reference-counted: serving an asset never copies it.
+    if crate::util::accepts_gzip(&headers) {
         b = b.header(header::CONTENT_ENCODING, "gzip");
         b.body(Body::from(asset.gz.clone())).unwrap()
     } else {

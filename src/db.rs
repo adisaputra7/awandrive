@@ -4,6 +4,7 @@ use crate::mime;
 use crate::util::{new_id, now_ms, truncate_chars, ApiError, ApiResult};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -94,8 +95,21 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
     )?;
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')", [])?;
+
+    // v2 (AwanDrive 2.1): thumbnail flag + index for share-token lookups.
+    let has_thumb_col: bool =
+        conn.query_row("SELECT COUNT(*) FROM pragma_table_info('items') WHERE name = 'has_thumb'", [], |r| {
+            r.get::<_, i64>(0).map(|n| n > 0)
+        })?;
+    if !has_thumb_col {
+        conn.execute_batch("ALTER TABLE items ADD COLUMN has_thumb INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    conn.execute("UPDATE meta SET value = '2' WHERE key = 'schema_version' AND CAST(value AS INTEGER) < 2", [])?;
     Ok(())
 }
+
+/// Maximum folder depth we ever walk; protects against cycles in corrupted data.
+pub const MAX_DEPTH: usize = 64;
 
 // ---------------------------------------------------------------------------
 // Models
@@ -161,6 +175,7 @@ pub struct Item {
     pub preview: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub has_thumb: bool,
 }
 
 impl Item {
@@ -174,7 +189,7 @@ impl Item {
 
 pub const ITEM_COLS: &str =
     "id, owner_id, name, kind, category, mime_type, parent_id, disk_filename, size, starred, shared, \
-     share_token, share_expires_at, trashed, trashed_at, description, preview, created_at, updated_at";
+     share_token, share_expires_at, trashed, trashed_at, description, preview, created_at, updated_at, has_thumb";
 
 pub fn item_from_row(r: &Row) -> rusqlite::Result<Item> {
     Ok(Item {
@@ -197,6 +212,7 @@ pub fn item_from_row(r: &Row) -> rusqlite::Result<Item> {
         preview: r.get(16)?,
         created_at: r.get(17)?,
         updated_at: r.get(18)?,
+        has_thumb: r.get::<_, i64>(19)? != 0,
     })
 }
 
@@ -292,9 +308,10 @@ pub fn insert_item(c: &Connection, n: NewItem) -> rusqlite::Result<Item> {
         preview: n.preview,
         created_at: now,
         updated_at: now,
+        has_thumb: false,
     };
     c.execute(
-        &format!("INSERT INTO items ({ITEM_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)"),
+        &format!("INSERT INTO items ({ITEM_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,0)"),
         params![
             item.id,
             item.owner_id,
@@ -378,18 +395,56 @@ pub fn subtree_ids(c: &Connection, owner_id: &str, root_id: &str) -> rusqlite::R
     rows.collect()
 }
 
-/// True when `candidate` is `folder_id` itself or nested anywhere inside it.
-pub fn is_inside(c: &Connection, owner_id: &str, folder_id: &str, candidate: &str) -> rusqlite::Result<bool> {
-    Ok(subtree_ids(c, owner_id, folder_id)?.iter().any(|id| id == candidate))
+pub struct Ancestor {
+    pub id: String,
+    pub name: String,
+    pub trashed: bool,
 }
 
-/// Deletes the given items (and descendants) permanently. Returns the disk files to remove.
-pub fn delete_items(c: &mut Connection, owner_id: &str, ids: &[String]) -> rusqlite::Result<(usize, Vec<String>)> {
+/// Returns `id` and each of its ancestors, nearest first (bounded depth).
+pub fn ancestry(c: &Connection, owner_id: &str, id: &str) -> rusqlite::Result<Vec<Ancestor>> {
+    let mut stmt = c.prepare_cached(
+        "WITH RECURSIVE up(id, name, parent_id, trashed, depth) AS (
+            SELECT id, name, parent_id, trashed, 0 FROM items WHERE id = ?1 AND owner_id = ?2
+            UNION ALL
+            SELECT i.id, i.name, i.parent_id, i.trashed, up.depth + 1 FROM items i JOIN up ON i.id = up.parent_id
+            WHERE i.owner_id = ?2 AND up.depth < ?3
+         ) SELECT id, name, trashed FROM up ORDER BY depth",
+    )?;
+    let rows = stmt.query_map(params![id, owner_id, MAX_DEPTH as i64], |r| {
+        Ok(Ancestor { id: r.get(0)?, name: r.get(1)?, trashed: r.get::<_, i64>(2)? != 0 })
+    })?;
+    rows.collect()
+}
+
+/// True when the item itself or any folder above it is in the trash.
+pub fn in_trash(c: &Connection, owner_id: &str, id: &str) -> rusqlite::Result<bool> {
+    Ok(ancestry(c, owner_id, id)?.iter().any(|a| a.trashed))
+}
+
+/// True when `candidate` is `folder_id` itself or nested anywhere inside it.
+/// Walks *up* from the candidate (O(depth)) instead of expanding the whole folder subtree.
+pub fn is_inside(c: &Connection, owner_id: &str, folder_id: &str, candidate: &str) -> rusqlite::Result<bool> {
+    Ok(ancestry(c, owner_id, candidate)?.iter().any(|a| a.id == folder_id))
+}
+
+/// Result of a permanent delete: every removed item id (descendants included) and the blobs to unlink.
+pub struct Deleted {
+    pub ids: Vec<String>,
+    pub files: Vec<String>,
+}
+
+/// Deletes the given items (and descendants) permanently.
+pub fn delete_items(c: &mut Connection, owner_id: &str, ids: &[String]) -> rusqlite::Result<Deleted> {
     let tx = c.transaction()?;
+    let mut seen: HashSet<String> = HashSet::new();
     let mut all: Vec<String> = Vec::new();
     for id in ids {
+        if seen.contains(id) {
+            continue; // already collected as part of an ancestor's subtree
+        }
         for sub in subtree_ids(&tx, owner_id, id)? {
-            if !all.contains(&sub) {
+            if seen.insert(sub.clone()) {
                 all.push(sub);
             }
         }
@@ -407,7 +462,7 @@ pub fn delete_items(c: &mut Connection, owner_id: &str, ids: &[String]) -> rusql
         }
     }
     tx.commit()?;
-    Ok((all.len(), files))
+    Ok(Deleted { ids: all, files })
 }
 
 pub fn trashed_ids(c: &Connection, owner_id: &str) -> rusqlite::Result<Vec<String>> {
@@ -430,6 +485,9 @@ pub fn ensure_folder_path(
         .collect();
     if segments.len() <= 1 {
         return Ok(base_parent.map(str::to_string));
+    }
+    if segments.len() > MAX_DEPTH {
+        return Err(rusqlite::Error::InvalidParameterName("folder path too deep".into()));
     }
     let mut parent: Option<String> = base_parent.map(str::to_string);
     for seg in &segments[..segments.len() - 1] {
@@ -531,7 +589,7 @@ pub fn import_legacy_json(c: &mut Connection, data_dir: &Path, uploads_dir: &Pat
         let shared = b(&it, "shared") && s(&it, "shareToken").is_some();
         let created = n(&it, "createdAt").unwrap_or_else(now_ms);
         tx.execute(
-            &format!("INSERT OR IGNORE INTO items ({ITEM_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,NULL,?13,?14,?15,?16,?17,?18)"),
+            &format!("INSERT OR IGNORE INTO items ({ITEM_COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,NULL,?13,?14,?15,?16,?17,?18,0)"),
             params![
                 id,
                 owner,
