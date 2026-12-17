@@ -10,7 +10,7 @@ Dibangun dengan Rust · RAM ~6 MB · Tanpa dependensi eksternal · Tanpa CDN · 
 [![Rust](https://img.shields.io/badge/Built%20with-Rust-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](./docs/INSTALL-SERVER.md#opsi-b--docker-compose)
 [![CI](https://github.com/adisaputra7/awandrive/actions/workflows/ci.yml/badge.svg)](https://github.com/adisaputra7/awandrive/actions/workflows/ci.yml)
-[![Single Binary](https://img.shields.io/badge/Binary-~3.5%20MB-16a34a.svg)](https://github.com/adisaputra7/awandrive/releases/latest)
+[![Single Binary](https://img.shields.io/badge/Binary-~4%20MB-16a34a.svg)](https://github.com/adisaputra7/awandrive/releases/latest)
 [![Zero CDN](https://img.shields.io/badge/Frontend-Zero%20CDN-6366f1.svg)](./public)
 
 [Fitur](#-fitur-utama) · [Performa](#-performa-v1-vs-v2) · [Tangkapan Layar](#-tangkapan-layar) · [Mulai Cepat](#-mulai-cepat) · [Pasang di PC](./docs/INSTALL-PC.md) · [Pasang di Server](./docs/INSTALL-SERVER.md) · [Keamanan](#-keamanan)
@@ -27,18 +27,20 @@ Dibangun dengan Rust · RAM ~6 MB · Tanpa dependensi eksternal · Tanpa CDN · 
 - **Antarmuka lega & responsif**: Tampilan Grid dan Daftar (*List*), tema **Ikuti Sistem / Terang / Gelap**, serta kepadatan **Nyaman / Ringkas** — rapi di desktop, tablet, maupun HP.
 - **Seleksi & aksi massal**: Pilih satu atau banyak file/folder (klik, `Ctrl/⌘+Klik`, `Shift+Klik`, atau `Ctrl/⌘+A`), lalu pindahkan, beri bintang, unduh, atau hapus sekaligus.
 - **Seret untuk unggah & pindah**: Seret file atau folder bertingkat dari komputer untuk mengunggah, atau seret item ke folder/`breadcrumb` untuk memindahkan.
-- **Antrean unggah interaktif**: Progres per file secara *real-time* (3 unggahan paralel) lengkap dengan tombol batal.
+- **Antrean unggah interaktif**: Progres per file & total secara *real-time* (3 unggahan paralel), tombol batal, dan **ulangi** bila koneksi sempat putus.
+- **Thumbnail ringan**: Gambar di grid memakai thumbnail kecil yang dibuat browser saat mengunggah, bukan foto ukuran penuh — hemat kuota data di HP.
+- **Tombol Back berfungsi seperti aplikasi asli**: Setiap folder punya URL sendiri (bisa di-*bookmark*); Back menutup dialog/menu lebih dulu.
 - **Menu klik-kanan & pintasan keyboard**: Menu konteks cepat, navigasi panah, `/` atau `Ctrl/⌘+K` untuk mencari, `F2` ganti nama, `S` bintang, `I` detail, `?` bantuan.
-- **Pratinjau & editor terpadu**: Gambar, video/audio (*HTTP Range* + *ETag*), PDF, pembaca **Markdown** rapi, serta editor teks/kode (`Ctrl/⌘+S`) dengan navigasi file *sebelumnya/berikutnya*.
+- **Pratinjau & editor terpadu**: Gambar, video/audio (*HTTP Range* + *ETag*), PDF, pembaca **Markdown** rapi, serta editor teks/kode (`Ctrl/⌘+S`) dengan navigasi file *sebelumnya/berikutnya* dan **deteksi konflik** bila dokumen diubah di perangkat lain.
 
 ### Siap Pakai untuk Pribadi maupun Tim
 - **Multi-user & manajemen admin**: Akun pertama otomatis menjadi admin. Admin bisa menambah pengguna, mengatur kuota per akun, mengubah peran, menonaktifkan akun, hingga reset kata sandi.
-- **Tautan berbagi publik (`/s/:token`)**: Bagikan file atau folder dengan masa berlaku opsional (1/7/30 hari atau permanen) dan tombol buat ulang tautan.
+- **Tautan berbagi publik (`/s/:token`)**: Bagikan file atau folder dengan masa berlaku opsional (1/7/30 hari atau permanen) dan tombol buat ulang tautan. Penerima bisa menelusuri subfolder; tautan otomatis nonaktif saat item dibuang ke Sampah.
 - **Pencarian instan & isi dokumen**: Pencarian nama/deskripsi instan di browser sekaligus pencarian isi dokumen teks di server.
 - **Sampah otomatis**: Item di Sampah dapat dipulihkan dan otomatis dibersihkan setelah 30 hari (dapat diatur).
 
 ### Ringan & Mandiri
-- **Satu file biner ±3,5 MB**: Backend Rust (`axum` + `tokio` + SQLite WAL) sekaligus menyematkan seluruh aset web terkompresi gzip — tanpa Node.js, tanpa Python, tanpa database terpisah, dan **tanpa CDN eksternal**.
+- **Satu file biner ±4 MB**: Backend Rust (`axum` + `tokio` + SQLite WAL) sekaligus menyematkan seluruh aset web terkompresi gzip — tanpa Node.js, tanpa Python, tanpa database terpisah, dan **tanpa CDN eksternal**.
 
 ---
 
@@ -53,7 +55,7 @@ Diukur di perangkat yang sama dengan **1.500 item** (1.000 file teks + 500 folde
 | **Ukuran payload `/api/items`** | 11,1 MB | **693 KB** | **~16,4× lebih kecil** |
 | **Latensi `/api/items` (p50)** | 57,3 ms | **4,5 ms** | **~12,7× lebih cepat** |
 | **Peak RAM saat transfer 300 MB** | 271,6 MB | **12,9 MB** | **~21× lebih hemat** |
-| **Kebutuhan runtime / aset** | Node.js + CDN | **1 biner 3,5 MB, 0 CDN** | **Offline-ready** |
+| **Kebutuhan runtime / aset** | Node.js + CDN | **1 biner ±4 MB, 0 CDN** | **Offline-ready** |
 
 ---
 
@@ -224,7 +226,7 @@ Salin [`.env.example`](./.env.example) menjadi `.env` di folder tempat Anda menj
 | `DEFAULT_QUOTA_MB` | `5120` | Kuota per pengguna baru dalam MB (`5120` = 5 GB) |
 | `MAX_UPLOAD_MB` | `1024` | Batas ukuran per file dalam MB (`1024` = 1 GB) |
 | `ALLOW_REGISTRATION` | `true` | Ubah ke `false` setelah akun admin dibuat untuk server pribadi |
-| `TRUST_PROXY` | `false` | Set `true` bila di balik Caddy, Nginx, atau Cloudflare Tunnel |
+| `TRUST_PROXY` | `false` | Set `true` bila di balik Caddy, Nginx, atau Cloudflare Tunnel; isi `2` bila ada dua proxy berantai (mis. Cloudflare → Nginx) |
 | `COOKIE_SECURE` | `auto` | Flag `Secure` pada cookie sesi (`auto`, `true`, `false`) |
 | `TRASH_RETENTION_DAYS` | `30` | Hari sebelum item di Sampah dihapus otomatis (`0` = nonaktif) |
 | `SESSION_DAYS` | `30` | Masa berlaku sesi login dalam hari (`1`–`365`) |
@@ -273,16 +275,18 @@ curl -X POST http://localhost:3000/api/files/upload \
 | `GET` / `PATCH` | `/api/auth/me` | Profil akun, kuota & daftar sesi aktif |
 | `POST` | `/api/auth/password` · `/api/auth/logout-others` | Ganti kata sandi / keluarkan sesi lain |
 | `GET` | `/api/items` | Daftar file & folder milik pengguna |
-| `POST` | `/api/items/bulk` | Aksi massal (`move`, `star`, `unstar`, `trash`, `restore`, `delete`) |
+| `POST` | `/api/items/bulk` | Aksi massal (`move`, `star`, `unstar`, `trash`, `restore`, `delete`); respons berisi item yang berubah |
 | `POST` | `/api/folders` · `/api/docs` | Buat folder / dokumen teks |
 | `POST` | `/api/files/upload` | Unggah streaming (`X-File-Name`, `X-Parent-Id`, `X-Relative-Path`) |
-| `GET` / `PUT` | `/api/files/:id/content` | Unduh/stream (`Range`, `ETag`) / simpan isi teks |
+| `GET` / `PUT` | `/api/files/:id/content` | Unduh/stream (`Range`, `ETag`) / simpan isi teks (`baseUpdatedAt` → 409 bila sudah diubah di tempat lain) |
+| `GET` / `PUT` | `/api/files/:id/thumb` | Thumbnail gambar (dibuat browser; JPEG/PNG/WebP ≤ 256 KB) |
 | `PATCH` / `DELETE` | `/api/items/:id` | Ubah metadata/tautan berbagi / hapus permanen |
 | `GET` | `/api/search?q=...` | Pencarian isi dokumen teks di server |
 | `DELETE` | `/api/trash` | Kosongkan Sampah |
 | `GET` / `POST` | `/api/admin/users` | Daftar & tambah pengguna (Admin) |
 | `PATCH` / `DELETE` | `/api/admin/users/:id` | Ubah kuota/peran/status/sandi atau hapus pengguna (Admin) |
 | `GET` | `/s/:token` · `/s/:token/raw` · `/s/:token/download` | Halaman publik, pratinjau & unduhan tautan berbagi |
+| `GET` | `/s/:token/d/:folderId` · `/s/:token/f/:fileId` | Telusuri subfolder & unduh file di dalam folder yang dibagikan |
 
 ---
 
@@ -300,7 +304,7 @@ awandrive/
 │   ├── mime.rs          # Deteksi jenis file sisi server
 │   ├── assets.rs        # Penyematan aset frontend terkompresi gzip
 │   ├── config.rs        # Pembaca .env & variabel environment
-│   └── util.rs          # Sanitasi nama, ID, formatting & error
+│   └── util.rs          # Sanitasi nama, ID, formatting, error & respons JSON gzip
 ├── public/              # index.html, app.css, app.js, icons.svg, favicon.svg, manifest
 ├── deploy/              # install.sh, install-vps.sh, awandrive.service, Caddy/Nginx, entrypoint
 ├── docs/                # INSTALL-PC.md, INSTALL-SERVER.md, images/

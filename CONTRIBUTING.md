@@ -26,13 +26,15 @@ File di `public/` akan dibaca langsung dari disk — cukup muat ulang browser.
 
 | Path | Isi |
 | ---- | --- |
-| `src/main.rs` | Runtime, router, header keamanan, tugas pemeliharaan |
+| `src/main.rs` | Runtime, router, server HTTP (batas koneksi, timeout header, shutdown bertahap), header keamanan, tugas pemeliharaan |
 | `src/api.rs` | Handler REST API (auth, item, admin) |
-| `src/files.rs` | Unggah streaming, unduh dengan Range/ETag, editor teks |
-| `src/share.rs` | Halaman tautan publik `/s/{token}` |
-| `src/auth.rs` | Argon2id, sesi cookie, CSRF, rate limiting |
-| `src/db.rs` | Skema SQLite, query, impor data v1 |
+| `src/files.rs` | Unggah streaming + reservasi kuota, unduh dengan Range/ETag, editor teks (deteksi konflik), thumbnail |
+| `src/share.rs` | Halaman tautan publik `/s/{token}`, termasuk menelusuri subfolder |
+| `src/auth.rs` | Argon2id, sesi cookie, CSRF, IP klien di balik proxy, rate limiting (memori terbatas) |
+| `src/db.rs` | Skema & migrasi SQLite, query (termasuk rantai induk via CTE rekursif), impor data v1 |
 | `src/mime.rs` | Deteksi jenis file (sisi server) |
+| `src/util.rs` | Sanitasi nama, ID, error, respons JSON ber-gzip |
+| `src/config.rs` · `src/assets.rs` | Pembaca `.env` · aset frontend tertanam |
 | `public/` | `index.html`, `app.css` (design system), `app.js`, `icons.svg` |
 | `tests/api.test.js` | Uji integrasi black-box terhadap biner |
 

@@ -1,5 +1,6 @@
 # Contoh Caddy — HTTPS otomatis (Let's Encrypt) tanpa konfigurasi tambahan.
 # Set TRUST_PROXY=true dan HOST=127.0.0.1 di .env AwanDrive.
+# Di belakang Cloudflare (awan oranye)? Tambahkan `trusted_proxies` Cloudflare di Caddy dan set TRUST_PROXY=2.
 drive.contohdomain.com {
 	encode zstd gzip
 	request_body {

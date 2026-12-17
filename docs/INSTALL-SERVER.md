@@ -3,7 +3,7 @@
 Panduan ini untuk memasang **AwanDrive 2** di server Anda sendiri — VPS (DigitalOcean, Vultr, Linode, Contabo, Biznet Gio, IDCloudHost, Niagahoster, dll.), server fisik di kantor, *home server*, NAS dengan Docker, atau Raspberry Pi.
 
 > [!TIP]
-> AwanDrive 2 adalah **satu file biner Rust (±3,5 MB)** tanpa ketergantungan runtime seperti Node.js atau database eksternal. Pemakaian RAM saat berjalan sekitar **5–13 MB**, sehingga lancar bahkan di VPS paling hemat.
+> AwanDrive 2 adalah **satu file biner Rust (±4 MB)** tanpa ketergantungan runtime seperti Node.js atau database eksternal. Pemakaian RAM saat berjalan sekitar **5–13 MB**, sehingga lancar bahkan di VPS paling hemat.
 
 **Daftar isi**
 
@@ -172,6 +172,7 @@ Jika tidak memakai domain di `install.sh`, arahkan **A record** DNS Anda terlebi
 > Saat menjalankan AwanDrive di balik reverse proxy (Caddy, Nginx, atau Cloudflare Tunnel), **wajib** atur dua hal berikut di `.env` lalu restart AwanDrive:
 > - `HOST=127.0.0.1` (agar port 3000 tidak bisa diakses langsung dari luar tanpa proxy)
 > - `TRUST_PROXY=true` (agar header `X-Forwarded-For` dan `X-Forwarded-Proto` dibaca untuk rate-limit IP asli & flag cookie `Secure` otomatis)
+> - Bila ada **dua proxy berantai** (mis. Cloudflare dengan awan oranye → Caddy/Nginx), isi `TRUST_PROXY=2`. AwanDrive hanya mempercayai entri `X-Forwarded-For` yang ditambahkan proxy Anda sendiri (dihitung dari kanan), sehingga header palsu dari klien tidak bisa mengakali pembatasan login.
 
 ### Caddy (HTTPS Let's Encrypt otomatis)
 
@@ -244,7 +245,7 @@ AwanDrive membaca variabel environment atau file `.env` di direktori kerja (`/op
 | `DEFAULT_QUOTA_MB` | `5120` | Kuota penyimpanan untuk **akun baru** dalam MB (`5120` = 5 GB) |
 | `MAX_UPLOAD_MB` | `1024` | Ukuran maksimum satu file unggahan dalam MB (`1024` = 1 GB) |
 | `ALLOW_REGISTRATION` | `true` | `false` = menutup pendaftaran publik (akun pertama selalu bisa dibuat) |
-| `TRUST_PROXY` | `false` | Set `true` bila di balik reverse proxy (Caddy/Nginx/Cloudflare) |
+| `TRUST_PROXY` | `false` | Set `true` bila di balik reverse proxy (Caddy/Nginx/Cloudflare Tunnel); isi jumlah proxy (mis. `2`) bila berantai, contoh Cloudflare (awan oranye) → Nginx |
 | `COOKIE_SECURE` | `auto` | Flag `Secure` pada cookie sesi (`auto`, `true`, `false`) |
 | `TRASH_RETENTION_DAYS` | `30` | Hari sebelum item di Sampah dihapus otomatis (`0` = tidak pernah) |
 | `SESSION_DAYS` | `30` | Masa berlaku sesi login dalam hari (`1`–`365`) |

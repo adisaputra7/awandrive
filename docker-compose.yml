@@ -4,6 +4,8 @@ services:
     image: awandrive:latest
     container_name: awandrive
     restart: unless-stopped
+    # AwanDrive waits up to 10 s for open transfers, then checkpoints SQLite before exiting.
+    stop_grace_period: 20s
     ports:
       - "${PORT:-3000}:3000"
     environment:

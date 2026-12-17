@@ -3,7 +3,7 @@
 Jalankan **AwanDrive** di komputer pribadi — **Windows**, **macOS**, atau **Linux** — sebagai cloud rumahan, penyimpanan file kantor kecil di jaringan lokal, atau sekadar mencoba sebelum dipasang di server.
 
 > [!TIP]
-> AwanDrive 2 hanyalah **satu file program (±3,5 MB)**. Tidak perlu memasang Node.js, database, atau apa pun. RAM yang dipakai hanya sekitar **5–15 MB**.
+> AwanDrive 2 hanyalah **satu file program (±4 MB)**. Tidak perlu memasang Node.js, database, atau apa pun. RAM yang dipakai hanya sekitar **5–15 MB**.
 
 **Daftar isi**
 
