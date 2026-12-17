@@ -70,11 +70,14 @@
 
   // ===================================================================== API
   class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
-  async function api(method, path, body) {
-    const opts = { method, credentials: 'same-origin', headers: {} };
+  async function api(method, path, body, extra) {
+    const opts = { method, credentials: 'same-origin', headers: {}, signal: extra && extra.signal };
     if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
     let res;
-    try { res = await fetch(path, opts); } catch (_) { throw new ApiError('Tidak dapat terhubung ke server. Periksa koneksi Anda.', 0); }
+    try { res = await fetch(path, opts); } catch (e) {
+      if (e && e.name === 'AbortError') throw new ApiError('Dibatalkan.', -1);
+      throw new ApiError('Tidak dapat terhubung ke server. Periksa koneksi Anda.', 0);
+    }
     let data = null;
     try { data = await res.json(); } catch (_) { data = null; }
     if (!res.ok) {
@@ -84,6 +87,8 @@
     }
     return data || {};
   }
+
+  let searchCtl = null;
 
   // ===================================================================== state
   const S = {
@@ -98,6 +103,7 @@
     ['all', 'Semua', null], ['folder', 'Folder', 'folder'], ['document', 'Dokumen', 'file-text'],
     ['image', 'Gambar', 'image'], ['media', 'Audio & video', 'film'], ['data', 'Data & arsip', 'archive']
   ];
+  const COLLATOR = new Intl.Collator('id', { numeric: true, sensitivity: 'base' });
   const EXT = (name) => { const m = /\.([^.]+)$/.exec(name || ''); return m ? m[1].toLowerCase() : ''; };
   const TEXT_EXT = new Set('txt md markdown log ini conf cfg env js mjs ts tsx jsx html htm css scss py rb go rs java kt c h cpp hpp cs php sh bash zsh ps1 bat csv tsv json xml sql yml yaml toml dockerfile gitignore'.split(' '));
   const isText = (it) => it.type === 'file' && TEXT_EXT.has(EXT(it.name));
@@ -127,20 +133,53 @@
   }
   const typeIcon = (it, extra) => { const k = kind(it); return `<span class="type-icon ${k.cls}${extra ? ' ' + extra : ''}">${icon(k.icon)}</span>`; };
   const contentUrl = (it, download) => `/api/files/${encodeURIComponent(it.id)}/content${download ? '?download=1' : ''}`;
+  const thumbUrl = (it) => `/api/files/${encodeURIComponent(it.id)}/thumb`;
+  /** Small images and SVGs are shown as-is; everything else gets a ~480 px browser-made thumbnail. */
+  const THUMB_MIN_BYTES = 150 * 1024;
+  const wantsThumb = (it) => it.type === 'file' && it.category === 'image' && !it.hasThumb && it.size > THUMB_MIN_BYTES && EXT(it.name) !== 'svg';
+  function imgTag(it, alt) {
+    if (it.hasThumb) return `<img src="${thumbUrl(it)}" alt="${alt}" loading="lazy" decoding="async">`;
+    const backfill = wantsThumb(it) ? ` data-backfill="${esc(it.id)}"` : '';
+    return `<img src="${contentUrl(it)}" alt="${alt}" loading="lazy" decoding="async"${backfill}>`;
+  }
   const shareUrl = (it) => `${location.origin}/s/${it.shareToken}`;
   const get = (id) => S.items.get(id);
 
-  function inTrash(it) {
-    let cur = it;
-    let guard = 0;
-    while (cur && guard++ < 64) {
-      if (cur.trashed) return true;
-      cur = cur.parentId ? get(cur.parentId) : null;
-    }
-    return false;
+  // ---- derived index ---------------------------------------------------------------------------
+  // "Is this item in the trash (itself or via a parent)?" and "how many children does this folder
+  // have?" used to be answered by walking the whole item map on every render: O(n²) for big
+  // drives. Both are now computed once in O(n) and cached until the item map changes.
+  let derivedCache = null;
+  function touch() { derivedCache = null; }
+  function setItem(it) { S.items.set(it.id, it); touch(); }
+  function setItems(list) { S.items = new Map(list.map((it) => [it.id, it])); touch(); }
+  function removeItems(ids) { ids.forEach((id) => S.items.delete(id)); touch(); }
+  function derived() {
+    if (derivedCache) return derivedCache;
+    const kids = new Map();
+    const dead = new Map();
+    const resolve = (it) => {
+      const chain = [];
+      let cur = it, res = false, guard = 0;
+      while (cur && guard++ < 64) {
+        if (dead.has(cur.id)) { res = dead.get(cur.id); break; }
+        chain.push(cur);
+        if (cur.trashed) { res = true; break; }
+        cur = cur.parentId ? S.items.get(cur.parentId) : null;
+      }
+      for (const c of chain) dead.set(c.id, res);
+      return res;
+    };
+    S.items.forEach((it) => {
+      resolve(it);
+      if (it.parentId && !it.trashed) kids.set(it.parentId, (kids.get(it.parentId) || 0) + 1);
+    });
+    derivedCache = { kids, dead };
+    return derivedCache;
   }
+  const inTrash = (it) => { const d = derived().dead.get(it.id); return d === undefined ? !!it.trashed : d; };
   const alive = (it) => it && !inTrash(it);
-  function childCount(id) { let n = 0; S.items.forEach((it) => { if (it.parentId === id && !it.trashed) n++; }); return n; }
+  const childCount = (id) => derived().kids.get(id) || 0;
   function pathOf(id) {
     const out = [];
     let cur = id ? get(id) : null;
@@ -172,7 +211,7 @@
     if (S.nav !== 'recent' || q) {
       const dir = S.dir === 'asc' ? 1 : -1;
       const key = S.sort;
-      const coll = new Intl.Collator('id', { numeric: true, sensitivity: 'base' });
+      const coll = COLLATOR;
       list.sort((a, b) => {
         if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
         let r = 0;
@@ -186,6 +225,52 @@
     S.visible = list;
     return list;
   }
+
+  // ===================================================================== history (Back button)
+  // Folders and views get real URLs (#/folder/<id>, #/starred …) so Back/Forward, reload and
+  // bookmarks work. Every dialog and the mobile drawer also owns a history entry, so the Android
+  // Back gesture closes the top-most overlay instead of leaving the app.
+  // history.back() is asynchronous: pushes issued while our own "back" is still pending are queued
+  // until its popstate arrives, otherwise they would be undone by it.
+  const H = { ignore: 0, queue: [], timer: 0, sidebar: false, scroll: new Map() };
+  const routeOf = () => (S.nav === 'drive' ? (S.folder ? '#/folder/' + encodeURIComponent(S.folder) : '#/') : '#/' + S.nav);
+  const currentHash = () => location.hash || '#/';
+  function parseRoute() {
+    const parts = location.hash.replace(/^#\/?/, '').split('/');
+    if (parts[0] === 'folder' && parts[1]) { try { return ['drive', decodeURIComponent(parts[1])]; } catch (_) { return ['drive', null]; } }
+    if (['recent', 'starred', 'shared', 'trash'].includes(parts[0])) return [parts[0], null];
+    return ['drive', null];
+  }
+  function histFlush() { H.ignore = 0; clearTimeout(H.timer); H.queue.splice(0).forEach((f) => f()); }
+  function histRun(fn) { if (H.ignore > 0) H.queue.push(fn); else fn(); }
+  function histBack(n) {
+    if (!n) return;
+    H.ignore++;
+    clearTimeout(H.timer);
+    H.timer = setTimeout(histFlush, 1000); // safety net in case the popstate never arrives
+    history.go(-n);
+  }
+  function histPushOverlay() { histRun(() => history.pushState({ awdOverlay: 1 }, '', location.href)); }
+  function syncRoute(reuseOverlay) {
+    const h = routeOf();
+    histRun(() => {
+      if (reuseOverlay) {
+        if (currentHash() === h) histBack(1); else history.replaceState({ awdRoute: 1 }, '', h);
+      } else if (currentHash() !== h) history.pushState({ awdRoute: 1 }, '', h);
+    });
+  }
+  function validFolder(id) { const f = id && get(id); return !!(f && f.type === 'folder' && !inTrash(f)); }
+  window.addEventListener('popstate', () => {
+    if (H.ignore > 0) { if (--H.ignore === 0) histFlush(); return; }
+    if (menuEl) closeMenu();
+    const top = Array.from(openDialogs).pop();
+    if (top) { top.close(false, true); return; }
+    if (H.sidebar) { H.sidebar = false; toggleSidebar(false, true); return; }
+    if (!S.me || $('app').hidden) return;
+    const [nav, folder] = parseRoute();
+    if (folder && !validFolder(folder)) { history.replaceState(null, '', '#/'); navigate('drive', null, { fromHistory: true }); return; }
+    navigate(nav, folder, { fromHistory: true });
+  });
 
   // ===================================================================== boot & auth
   let authMode = 'login';
@@ -320,30 +405,34 @@
     renderAll();
     await refresh();
     S.loading = false;
+    const [nav, folder] = parseRoute();
+    if (folder && !validFolder(folder)) { S.nav = 'drive'; S.folder = null; history.replaceState(null, '', '#/'); }
+    else { S.nav = nav; S.folder = folder; }
     renderAll();
   }
 
   function sessionExpired() {
     S.me = null;
-    S.items.clear();
+    setItems([]);
     closeAllDialogs();
     showAuth('Sesi Anda telah berakhir. Silakan masuk kembali.');
   }
 
   async function logout() {
     try { await api('POST', '/api/auth/logout'); } catch (_) { /* ignore */ }
-    S.me = null; S.items.clear(); S.sel.clear(); S.folder = null; S.nav = 'drive';
+    S.me = null; setItems([]); S.sel.clear(); S.folder = null; S.nav = 'drive';
     closeAllDialogs();
+    histRun(() => history.replaceState(null, '', location.pathname));
     showAuth();
   }
 
   async function refresh() {
     try {
       const data = await api('GET', '/api/items');
-      S.items = new Map(data.items.map((it) => [it.id, it]));
+      setItems(data.items);
       S.used = data.usedBytes; S.quota = data.quotaBytes;
       S.sel.forEach((id) => { if (!S.items.has(id)) S.sel.delete(id); });
-      if (S.folder && !S.items.has(S.folder)) S.folder = null;
+      if (S.folder && !S.items.has(S.folder)) { S.folder = null; histRun(() => history.replaceState(null, '', routeOf())); }
     } catch (err) {
       if (err.status !== 401) toast(err.message, 'error');
     }
@@ -508,7 +597,7 @@
       return `<div class="card folder" ${common}>${check}<div class="card-body">${typeIcon(it)}<div class="grow"><div class="card-name truncate" title="${esc(it.name)}">${esc(it.name)}</div><div class="card-meta">${plural(n, 'item')}</div></div>${flagsHtml(it)}${more}</div></div>`;
     }
     let thumb;
-    if (it.category === 'image') thumb = `<img src="${contentUrl(it)}" alt="" loading="lazy" decoding="async">`;
+    if (it.category === 'image') thumb = imgTag(it, '');
     else if (it.preview && isText(it)) thumb = `<pre class="snippet">${esc(it.preview)}</pre>`;
     else thumb = typeIcon(it);
     const meta = S.nav === 'trash' ? `Dihapus ${fmtDate(it.trashedAt)}` : `${fmtBytes(it.size)} · ${fmtDate(it.updatedAt)}`;
@@ -576,7 +665,7 @@
       body = `<div class="empty" style="padding:32px 8px"><div class="empty-art">${icon('info', 'icon-xl')}</div><h2>Pilih item</h2><p>Klik sebuah file atau folder untuk melihat detailnya di sini.</p></div>`;
     } else {
       const k = kind(it);
-      const preview = it.category === 'image' ? `<img src="${contentUrl(it)}" alt="" decoding="async">` : typeIcon(it);
+      const preview = it.category === 'image' ? imgTag(it, '') : typeIcon(it);
       const share = it.shared
         ? `<span class="badge primary">${icon('link', 'icon-sm')}Publik</span>${it.shareExpiresAt ? `<div class="hint">hingga ${fmtLong(it.shareExpiresAt)}</div>` : ''}`
         : '<span class="badge">Pribadi</span>';
@@ -620,16 +709,24 @@
     if (el) { el.focus({ preventScroll: !scroll }); if (scroll) el.scrollIntoView({ block: 'nearest' }); }
   }
 
-  function navigate(nav, folder) {
+  function navigate(nav, folder, opts) {
+    opts = opts || {};
+    H.scroll.set(routeOf(), $('content').scrollTop);
+    if (H.scroll.size > 100) H.scroll.delete(H.scroll.keys().next().value);
     S.nav = nav;
     S.folder = nav === 'drive' ? folder || null : null;
     S.q = ''; $('search').value = ''; $('searchClear').hidden = true; $('searchHint').hidden = false;
     S.hits.clear();
+    if (searchCtl) searchCtl.abort();
     S.sel.clear(); S.anchor = null; S.focus = null; S.limit = 240;
     S.filter = 'all';
-    toggleSidebar(false);
+    // Navigating from the mobile drawer re-uses the drawer's history entry for the new location.
+    const reuse = H.sidebar && !opts.fromHistory;
+    H.sidebar = false;
+    toggleSidebar(false, true);
     renderAll();
-    $('content').scrollTop = 0;
+    $('content').scrollTop = opts.fromHistory ? H.scroll.get(routeOf()) || 0 : 0;
+    if (!opts.fromHistory) syncRoute(reuse);
   }
 
   function openItem(it) {
@@ -639,21 +736,30 @@
     else openViewer(it);
   }
 
-  function toggleSidebar(open) {
+  function toggleSidebar(open, fromHistory) {
+    const was = $('sidebar').classList.contains('open');
     $('sidebar').classList.toggle('open', open);
     $('sidebarBackdrop').classList.toggle('open', open);
+    if (open && !was) { H.sidebar = true; histPushOverlay(); }
+    else if (!open && was && H.sidebar && !fromHistory) { H.sidebar = false; histBack(1); }
   }
 
   // ===================================================================== actions
   async function patchItem(id, patch) {
     const data = await api('PATCH', `/api/items/${encodeURIComponent(id)}`, patch);
-    S.items.set(data.item.id, data.item);
+    setItem(data.item);
     return data.item;
   }
 
+  // Applies the server's answer (changed items / removed ids) locally: no full re-download.
   async function bulk(action, ids, extra) {
-    await api('POST', '/api/items/bulk', Object.assign({ ids, action }, extra || {}));
-    await refresh();
+    const r = await api('POST', '/api/items/bulk', Object.assign({ ids, action }, extra || {}));
+    if (!Array.isArray(r.items)) { await refresh(); return r; }
+    r.items.forEach((it) => S.items.set(it.id, it));
+    if (r.removed && r.removed.length) r.removed.forEach((id) => { S.items.delete(id); S.sel.delete(id); });
+    touch();
+    if (typeof r.usedBytes === 'number') S.used = r.usedBytes;
+    return r;
   }
 
   async function toggleStar(items) {
@@ -717,8 +823,8 @@
       toast(`${ids.length > 1 ? ids.length + ' item' : '“' + items[0].name + '”'} dipindahkan ke ${name}`, 'success', 'Urungkan', async () => {
         const groups = new Map();
         before.forEach((p, id) => { const k = p || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(id); });
-        for (const [p, gids] of groups) await api('POST', '/api/items/bulk', { ids: gids, action: 'move', parentId: p || null });
-        await refresh(); renderAll();
+        for (const [p, gids] of groups) await bulk('move', gids, { parentId: p || null });
+        renderAll();
       });
     } catch (err) { toast(err.message, 'error'); }
   }
@@ -746,7 +852,7 @@
     if (!name || !name.trim()) return;
     try {
       const data = await api('POST', '/api/folders', { name: name.trim(), parentId: parentId || null });
-      S.items.set(data.item.id, data.item);
+      setItem(data.item);
       renderAll();
       setSelection([data.item.id], data.item.id);
       setFocus(data.item.id, true);
@@ -773,7 +879,7 @@
           if (!/\.[a-z0-9]+$/i.test(name)) name += '.' + fmt;
           try {
             const data = await api('POST', '/api/docs', { name, content: fmt === 'md' ? `# ${name.replace(/\.[^.]+$/, '')}\n\n` : '', parentId: parentId || null });
-            S.items.set(data.item.id, data.item);
+            setItem(data.item);
             S.used = data.usedBytes;
             dlg.close();
             renderAll();
@@ -799,13 +905,20 @@
     const ctl = {
       el,
       beforeClose: null,
-      async close(force) {
+      hist: false,
+      noHist: false,
+      async close(force, fromHistory) {
         if (closed) return;
-        if (!force && ctl.beforeClose && !(await ctl.beforeClose())) return;
+        if (!force && ctl.beforeClose && !(await ctl.beforeClose())) {
+          if (fromHistory) histPushOverlay(); // Back was cancelled (e.g. unsaved edits): keep our entry
+          return;
+        }
         closed = true;
         openDialogs.delete(ctl);
+        releaseMedia(el);
         el.close();
         el.remove();
+        if (ctl.hist && !fromHistory && !ctl.noHist) histBack(1);
         if (onClose) onClose();
       }
     };
@@ -817,10 +930,22 @@
     });
     openDialogs.add(ctl);
     el.showModal();
+    histPushOverlay();
+    ctl.hist = true;
     if (onOpen) onOpen(el, ctl);
     return ctl;
   }
-  function closeAllDialogs() { Array.from(openDialogs).forEach((d) => d.close(true)); closeMenu(); }
+  function closeAllDialogs() {
+    let n = 0;
+    Array.from(openDialogs).forEach((d) => { if (d.hist) n++; d.noHist = true; d.close(true); });
+    histBack(n);
+    closeMenu();
+  }
+  /** Stops media and drops decoded images so a closed viewer frees its memory immediately. */
+  function releaseMedia(root) {
+    root.querySelectorAll('video, audio').forEach((m) => { try { m.pause(); m.removeAttribute('src'); m.load(); } catch (_) { /* ignore */ } });
+    root.querySelectorAll('img').forEach((img) => { img.removeAttribute('src'); });
+  }
 
   function confirmDlg({ title, message, okText, danger }) {
     return new Promise((resolve) => {
@@ -999,7 +1124,7 @@
         el.querySelector('[data-newf]').addEventListener('click', async () => {
           const name = await promptDlg({ title: 'Folder baru', label: 'Nama folder', value: 'Folder baru', okText: 'Buat' });
           if (!name) return;
-          try { const r = await api('POST', '/api/folders', { name, parentId: at }); S.items.set(r.item.id, r.item); at = r.item.id; render(); }
+          try { const r = await api('POST', '/api/folders', { name, parentId: at }); setItem(r.item); at = r.item.id; render(); }
           catch (err) { toast(err.message, 'error'); }
         });
         render();
@@ -1125,8 +1250,20 @@
       const btn = el.querySelector('[data-v="save"]');
       if (btn) { btn.disabled = true; btn.innerHTML = icon('loader', 'spin') + 'Menyimpan…'; }
       try {
-        const data = await api('PUT', contentUrl(it), { content: ta.value });
-        S.items.set(data.item.id, data.item);
+        let data;
+        try {
+          data = await api('PUT', contentUrl(it), { content: ta.value, baseUpdatedAt: it.updatedAt });
+        } catch (err) {
+          if (err.status !== 409) throw err;
+          const overwrite = await confirmDlg({
+            title: 'Dokumen diubah di tempat lain',
+            message: 'Versi yang lebih baru sudah disimpan (dari tab atau perangkat lain) setelah Anda membuka dokumen ini. Timpa dengan versi Anda? Pilih <b>Batal</b> untuk tetap mengedit dan menyalin perubahan Anda lebih dulu.',
+            okText: 'Timpa versi itu', danger: true
+          });
+          if (!overwrite) { renderHeadBar(); return; }
+          data = await api('PUT', contentUrl(it), { content: ta.value });
+        }
+        setItem(data.item);
         S.used = data.usedBytes;
         it = data.item;
         original = ta.value; dirty = false;
@@ -1155,6 +1292,7 @@
 
     async function renderStage() {
       const stage = el.querySelector('#vStage');
+      releaseMedia(stage);
       dirty = false;
       const k = kind(it);
       const url = contentUrl(it);
@@ -1366,7 +1504,7 @@
               !self && { icon: u.disabled ? 'check-circle' : 'lock', label: u.disabled ? 'Aktifkan akun' : 'Nonaktifkan akun', run: () => patchU({ disabled: !u.disabled }, u.disabled ? 'Akun diaktifkan' : 'Akun dinonaktifkan') },
               !self && '-',
               !self && { icon: 'trash-2', label: 'Hapus pengguna & semua filenya', danger: true, run: async () => {
-                const ok = await confirmDlg({ title: `Hapus ${esc(u.name)}?`, message: `Akun ${esc(u.email)} beserta <b>${fmtBytes(u.usedBytes)}</b> file miliknya akan dihapus permanen.`, okText: 'Hapus pengguna', danger: true });
+                const ok = await confirmDlg({ title: `Hapus ${u.name}?`, message: `Akun ${esc(u.email)} beserta <b>${fmtBytes(u.usedBytes)}</b> file miliknya akan dihapus permanen.`, okText: 'Hapus pengguna', danger: true });
                 if (!ok) return;
                 try { await api('DELETE', `/api/admin/users/${u.id}`); toast('Pengguna dihapus', 'success'); panels.users(); } catch (err) { toast(err.message, 'error'); }
               } }
@@ -1492,6 +1630,70 @@
     setTimeout(remove, type === 'error' ? 7000 : actionLabel ? 6500 : 3500);
   }
 
+  // ===================================================================== thumbnails
+  // Generated in the browser (canvas) and stored on the server, so the server never decodes
+  // images and stays tiny. Jobs run one at a time to cap memory, from a freshly uploaded File or
+  // from a full-size image that the grid already loaded (back-filling older uploads).
+  const T = { queue: [], busy: false, failed: new Set() };
+  const THUMB_PX = 480;
+  function queueThumb(id, source) {
+    if (T.failed.has(id) || T.queue.some((j) => j.id === id)) return;
+    T.queue.push({ id, source });
+    if (!T.busy) pumpThumbs();
+  }
+  const idle = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 500 }) : setTimeout(r, 30)));
+  async function pumpThumbs() {
+    T.busy = true;
+    while (T.queue.length) {
+      const job = T.queue.shift();
+      const it = get(job.id);
+      if (!it || !wantsThumb(it)) continue;
+      try {
+        const blob = await makeThumb(job.source);
+        if (!blob) { T.failed.add(job.id); continue; }
+        const res = await fetch(thumbUrl(it), { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': blob.type }, body: blob });
+        if (res.ok) { it.hasThumb = true; } else T.failed.add(job.id);
+      } catch (_) { T.failed.add(job.id); }
+      await idle();
+    }
+    T.busy = false;
+  }
+  function canvasBlob(canvas, type, q) { return new Promise((r) => canvas.toBlob(r, type, q)); }
+  async function makeThumb(source) {
+    let img = source, url = null;
+    if (!(source instanceof HTMLImageElement)) {
+      url = URL.createObjectURL(source);
+      img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      try { await img.decode(); } catch (_) { URL.revokeObjectURL(url); return null; } // e.g. HEIC outside Safari
+    }
+    try {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h) return null;
+      const scale = Math.min(1, THUMB_PX / Math.max(w, h));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      // Safari may silently return PNG for WebP: check the type and fall back to JPEG.
+      let blob = await canvasBlob(canvas, 'image/webp', 0.8);
+      if (!blob || blob.type !== 'image/webp') {
+        ctx.globalCompositeOperation = 'destination-over';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        blob = await canvasBlob(canvas, 'image/jpeg', 0.82);
+      }
+      canvas.width = canvas.height = 0; // release the backing store right away (iOS keeps it otherwise)
+      return blob && blob.size > 0 && blob.size <= 250 * 1024 ? blob : null;
+    } finally {
+      if (url) { URL.revokeObjectURL(url); img.removeAttribute('src'); }
+    }
+  }
+
   // ===================================================================== uploads
   const U = { tasks: [], active: 0, max: 3, collapsed: false, seq: 0, raf: 0 };
 
@@ -1500,6 +1702,8 @@
   function enqueue(fileList, parentId) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
+    // A new batch after everything finished starts with a clean list (finished tasks hold File refs).
+    if (!U.tasks.some((t) => t.status === 'queued' || t.status === 'uploading')) U.tasks = U.tasks.filter((t) => t.status === 'error');
     const maxBytes = ((S.health && S.health.maxUploadMB) || 1024) * 1048576;
     let projected = S.used + U.tasks.filter((t) => t.status === 'queued' || t.status === 'uploading').reduce((a, t) => a + t.file.size, 0);
     files.forEach((file) => {
@@ -1538,17 +1742,25 @@
       try { data = JSON.parse(xhr.responseText); } catch (_) { /* ignore */ }
       if (xhr.status === 201 && data && data.item) {
         t.status = 'done'; t.loaded = t.file.size; t.itemId = data.item.id;
-        S.items.set(data.item.id, data.item);
+        setItem(data.item);
         S.used = data.usedBytes;
+        if (wantsThumb(data.item)) queueThumb(data.item.id, t.file);
         scheduleListRefresh();
       } else {
         t.status = 'error';
         t.error = (data && data.error) || (xhr.status === 401 ? 'Sesi berakhir' : `Gagal (${xhr.status})`);
+        t.retry = xhr.status >= 500 || xhr.status === 408 || xhr.status === 0;
         if (xhr.status === 401) sessionExpired();
       }
       finish();
     };
-    xhr.onerror = () => { t.status = 'error'; t.error = 'Koneksi terputus'; finish(); };
+    xhr.onerror = () => {
+      // The server may refuse an over-quota upload before reading it all, which looks like a drop.
+      t.status = 'error';
+      t.error = !navigator.onLine ? 'Anda sedang offline' : S.used + t.file.size > S.quota ? 'Kuota penyimpanan penuh' : 'Koneksi terputus';
+      t.retry = true;
+      finish();
+    };
     xhr.onabort = () => { t.status = 'cancelled'; finish(); };
     xhr.send(t.file);
   }
@@ -1571,36 +1783,69 @@
     U.raf = requestAnimationFrame(() => { U.raf = 0; renderUploads(true); });
   }
 
+  const UPLOADS_SHOWN = 100;
+  function uploadTotals() {
+    let total = 0, loaded = 0;
+    U.tasks.forEach((t) => { if (t.status === 'cancelled' || (t.status === 'error' && !t.loaded)) return; total += t.file.size; loaded += t.status === 'done' ? t.file.size : t.loaded; });
+    return total ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+  }
+
   function renderUploads(progressOnly) {
     const host = $('uploads');
     if (!U.tasks.length) { host.innerHTML = ''; return; }
     if (progressOnly && host.firstElementChild) {
+      // Only the (at most U.max) running uploads change between frames.
       U.tasks.forEach((t) => {
-        const bar = host.querySelector(`[data-up="${t.id}"] .up-bar > span`);
+        if (t.status !== 'uploading') return;
+        const row = host.querySelector(`[data-up="${t.id}"]`);
+        if (!row) return;
         const pct = t.file.size ? Math.round((t.loaded / t.file.size) * 100) : 100;
+        const bar = row.querySelector('.up-bar > span');
         if (bar) bar.style.width = pct + '%';
-        const txt = host.querySelector(`[data-up="${t.id}"] .up-pct`);
-        if (txt && t.status === 'uploading') txt.textContent = pct + '%';
+        const txt = row.querySelector('.up-pct');
+        if (txt) txt.textContent = pct + '%';
       });
+      const total = uploadTotals();
+      const tb = host.querySelector('.uploads-progress > span');
+      if (tb) tb.style.width = total + '%';
+      const tt = host.querySelector('.up-total');
+      if (tt) tt.textContent = total + '%';
       return;
     }
     const active = U.tasks.filter((t) => t.status === 'queued' || t.status === 'uploading').length;
     const done = U.tasks.filter((t) => t.status === 'done').length;
-    const title = active ? `Mengunggah ${plural(active, 'file')}…` : `${plural(done, 'unggahan')} selesai`;
+    const failed = U.tasks.filter((t) => t.status === 'error');
+    const retryable = failed.filter((t) => t.retry).length;
+    const title = active ? `Mengunggah ${plural(active, 'file')}…` : failed.length ? `${plural(done, 'file')} selesai, ${failed.length} gagal` : `${plural(done, 'unggahan')} selesai`;
+    // Bounded DOM: running, waiting and failed tasks first, then the most recent finished ones.
+    const rank = { uploading: 0, error: 1, queued: 2, done: 3, cancelled: 4 };
+    const shown = U.tasks.slice().reverse().sort((a, b) => rank[a.status] - rank[b.status]).slice(0, UPLOADS_SHOWN);
+    const total = uploadTotals();
     host.innerHTML = `<section class="uploads${U.collapsed ? ' collapsed' : ''}" aria-label="Antrean unggahan">
-      <div class="uploads-head"><strong>${title}</strong>
-        <button class="btn-icon sm" data-up-act="toggle" aria-label="${U.collapsed ? 'Perluas' : 'Ciutkan'}">${icon(U.collapsed ? 'chevron-left' : 'chevron-down')}</button>
+      <div class="uploads-head"><strong>${title}</strong>${active ? `<span class="up-total">${total}%</span>` : ''}
+        ${!active && retryable ? `<button class="btn btn-sm btn-ghost" data-up-act="retry-all">${icon('rotate-ccw', 'icon-sm')}Coba lagi</button>` : ''}
+        <button class="btn-icon sm" data-up-act="toggle" aria-label="${U.collapsed ? 'Perluas' : 'Ciutkan'}" aria-expanded="${!U.collapsed}">${icon(U.collapsed ? 'chevron-left' : 'chevron-down')}</button>
         <button class="btn-icon sm" data-up-act="close" aria-label="${active ? 'Batalkan semua' : 'Tutup'}">${icon('x')}</button></div>
-      <div class="uploads-list">${U.tasks.slice().reverse().map((t) => {
+      ${active ? `<div class="uploads-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${total}"><span style="width:${total}%"></span></div>` : ''}
+      <div class="uploads-list">${shown.map((t) => {
         const pct = t.file.size ? Math.round((t.loaded / t.file.size) * 100) : 100;
         const sub = t.status === 'uploading' ? `<span class="up-bar"><span style="width:${pct}%"></span></span><span class="up-pct">${pct}%</span>`
           : t.status === 'queued' ? 'Menunggu…' : t.status === 'done' ? fmtBytes(t.file.size) : t.status === 'cancelled' ? 'Dibatalkan' : esc(t.error);
         const act = t.status === 'uploading' || t.status === 'queued'
-          ? `<button class="btn-icon sm up-act" data-up-cancel="${t.id}" aria-label="Batalkan">${icon('x')}</button>`
+          ? `<button class="btn-icon sm up-act" data-up-cancel="${t.id}" aria-label="Batalkan ${esc(t.name)}">${icon('x')}</button>`
           : t.status === 'done' ? `<span class="up-act">${icon('check-circle')}</span>`
-            : t.status === 'error' ? `<span class="up-act" style="color:var(--danger)">${icon('alert-circle')}</span>` : '<span class="up-act"></span>';
+            : t.status === 'error' && t.retry ? `<button class="btn-icon sm up-act up-retry" data-up-retry="${t.id}" aria-label="Coba unggah ulang ${esc(t.name)}" title="Coba lagi">${icon('rotate-ccw')}</button>`
+              : t.status === 'error' ? `<span class="up-act" style="color:var(--danger)">${icon('alert-circle')}</span>` : '<span class="up-act"></span>';
         return `<div class="up-item ${t.status}" data-up="${t.id}">${typeIcon({ type: 'file', name: t.name, category: guessCategory(t.name) })}<div class="up-name truncate" title="${esc(t.rel || t.name)}">${esc(t.name)}</div>${act}<div class="up-sub">${sub}</div></div>`;
-      }).join('')}</div></section>`;
+      }).join('')}${U.tasks.length > shown.length ? `<div class="uploads-more">dan ${plural(U.tasks.length - shown.length, 'file')} lainnya</div>` : ''}</div></section>`;
+  }
+
+  function retryUpload(t) {
+    if (!t || t.status !== 'error' || !t.retry) return;
+    t.status = 'queued'; t.error = ''; t.loaded = 0; t.retry = false;
+    U.collapsed = false;
+    pump();
+    renderUploads();
   }
 
   // ===================================================================== keyboard
@@ -1663,6 +1908,7 @@
   }
 
   function clearSearch() {
+    if (searchCtl) searchCtl.abort();
     S.q = ''; S.hits.clear();
     $('search').value = ''; $('searchClear').hidden = true; $('searchHint').hidden = false;
     renderAll();
@@ -1696,10 +1942,14 @@
 
     // search
     const search = $('search');
+    // Only the latest query matters: earlier in-flight searches are aborted (the server stops too).
     const remote = debounce(async (q) => {
+      if (searchCtl) searchCtl.abort();
+      searchCtl = null;
       if (q.trim().length < 2) return;
-      try { const r = await api('GET', '/api/search?q=' + encodeURIComponent(q.trim())); if (S.q === q) { S.hits = new Set(r.ids); renderAll(); } }
-      catch (_) { /* ignore */ }
+      const ctl = (searchCtl = new AbortController());
+      try { const r = await api('GET', '/api/search?q=' + encodeURIComponent(q.trim()), undefined, { signal: ctl.signal }); if (S.q === q) { S.hits = new Set(r.ids); renderAll(); } }
+      catch (_) { /* aborted or offline: name matches are still shown */ }
     }, 300);
     search.addEventListener('input', () => {
       S.q = search.value; S.hits.clear(); S.sel.clear(); S.limit = 240;
@@ -1759,6 +2009,38 @@
       const it = get(e.target.dataset.id);
       if (!it || (it.description || '') === e.target.value) return;
       try { await patchItem(it.id, { description: e.target.value }); toast('Deskripsi disimpan', 'success'); } catch (err) { toast(err.message, 'error'); }
+    });
+
+    // Back-fill thumbnails for older images once the grid has loaded them anyway.
+    const backfill = (e) => {
+      const img = e.target;
+      if (img.tagName !== 'IMG' || !img.dataset.backfill) return;
+      const id = img.dataset.backfill;
+      delete img.dataset.backfill;
+      queueThumb(id, img);
+    };
+    $('content').addEventListener('load', backfill, true);
+    $('detail').addEventListener('load', backfill, true);
+
+    // Connectivity: say so instead of failing silently, and catch up when back online.
+    const net = () => {
+      let b = $('netBanner');
+      if (navigator.onLine) { if (b) { b.remove(); if (S.me) refresh().then(renderAll); } return; }
+      if (b) return;
+      b = document.createElement('div');
+      b.id = 'netBanner'; b.className = 'net-banner'; b.setAttribute('role', 'status');
+      b.innerHTML = `${icon('wifi-off', 'icon-sm')}<span>Anda sedang offline. Perubahan belum bisa disimpan.</span>`;
+      document.body.appendChild(b);
+    };
+    window.addEventListener('online', net);
+    window.addEventListener('offline', net);
+    if (!navigator.onLine) net();
+
+    // Other devices may have changed the drive while this tab was in the background.
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (S.me && !$('app').hidden && hiddenAt && Date.now() - hiddenAt > 60000 && !openDialogs.size && !U.active) refresh().then(renderAll);
     });
 
     // content interactions
@@ -1868,8 +2150,11 @@
     $('uploads').addEventListener('click', (e) => {
       const c = e.target.closest('[data-up-cancel]');
       if (c) { const t = U.tasks.find((x) => x.id === Number(c.dataset.upCancel)); if (t) { if (t.xhr) t.xhr.abort(); else { t.status = 'cancelled'; renderUploads(); } } return; }
+      const r = e.target.closest('[data-up-retry]');
+      if (r) { retryUpload(U.tasks.find((x) => x.id === Number(r.dataset.upRetry))); return; }
       const a = e.target.closest('[data-up-act]');
       if (!a) return;
+      if (a.dataset.upAct === 'retry-all') { U.tasks.filter((t) => t.status === 'error' && t.retry).forEach(retryUpload); return; }
       if (a.dataset.upAct === 'toggle') { U.collapsed = !U.collapsed; renderUploads(); }
       if (a.dataset.upAct === 'close') {
         U.tasks.forEach((t) => { if (t.xhr) t.xhr.abort(); else if (t.status === 'queued') t.status = 'cancelled'; });

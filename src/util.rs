@@ -1,11 +1,15 @@
 //! Small shared helpers: ids, time, encoding, HTML escaping, errors.
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use flate2::write::GzEncoder;
+use flate2::Compression;
 use rand::RngCore;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -102,6 +106,46 @@ pub fn content_disposition(attachment: bool, name: &str) -> String {
     )
 }
 
+/// True when the client accepts gzip (honours an explicit `gzip;q=0`).
+pub fn accepts_gzip(headers: &HeaderMap) -> bool {
+    headers.get_all(header::ACCEPT_ENCODING).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(',')).any(
+        |p| {
+            let mut parts = p.split(';').map(str::trim);
+            let coding = parts.next().unwrap_or("");
+            let refused =
+                parts.filter_map(|q| q.strip_prefix("q=")).any(|q| q.trim().parse::<f32>().is_ok_and(|v| v <= 0.0));
+            (coding.eq_ignore_ascii_case("gzip") || coding == "*") && !refused
+        },
+    )
+}
+
+/// Serialises a (potentially large) JSON body on the blocking pool. When the client accepts gzip
+/// the JSON is compressed *while* it is written, so the full uncompressed document never exists in
+/// memory and async worker threads are never blocked by serialisation.
+pub async fn json_response<T: Serialize + Send + 'static>(headers: &HeaderMap, value: T) -> ApiResult<Response> {
+    let gzip = accepts_gzip(headers);
+    let body = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<u8>> {
+        if gzip {
+            let enc = GzEncoder::new(Vec::new(), Compression::fast());
+            let mut w = std::io::BufWriter::with_capacity(32 * 1024, enc);
+            serde_json::to_writer(&mut w, &value)?;
+            w.into_inner().map_err(|e| e.into_error())?.finish()
+        } else {
+            Ok(serde_json::to_vec(&value)?)
+        }
+    })
+    .await
+    .map_err(|_| ApiError::internal())??;
+    let mut b = Response::builder()
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::VARY, "Accept-Encoding");
+    if gzip {
+        b = b.header(header::CONTENT_ENCODING, "gzip");
+    }
+    b.body(Body::from(body)).map_err(|_| ApiError::internal())
+}
+
 pub fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
@@ -189,6 +233,20 @@ mod tests {
         assert_eq!(format_bytes(0), "0 B");
         assert_eq!(format_bytes(1536), "1.50 KB");
         assert_eq!(format_bytes(50 * 1024 * 1024), "50.0 MB");
+    }
+
+    #[test]
+    fn gzip_negotiation() {
+        let h = |v: &str| {
+            let mut m = HeaderMap::new();
+            m.insert(header::ACCEPT_ENCODING, v.parse().unwrap());
+            m
+        };
+        assert!(accepts_gzip(&h("gzip, deflate, br")));
+        assert!(accepts_gzip(&h("br;q=1.0, gzip;q=0.8")));
+        assert!(!accepts_gzip(&h("gzip;q=0")));
+        assert!(!accepts_gzip(&h("identity")));
+        assert!(!accepts_gzip(&HeaderMap::new()));
     }
 
     #[test]

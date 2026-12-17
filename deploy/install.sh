@@ -166,6 +166,11 @@ EnvironmentFile=${APP_DIR}/.env
 ExecStart=${APP_DIR}/awandrive
 Restart=on-failure
 RestartSec=3
+# Tiap koneksi & file yang sedang diunduh memakai 1 file descriptor (maks. 1024 koneksi)
+LimitNOFILE=65536
+# Hanya berpengaruh pada biner glibc (build dari source); mencegah memori membengkak per thread
+Environment=MALLOC_ARENA_MAX=2
+TimeoutStopSec=20
 
 # --- hardening ---
 NoNewPrivileges=true

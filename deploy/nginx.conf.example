@@ -1,5 +1,8 @@
 # Contoh reverse proxy Nginx untuk AwanDrive.
 # Set TRUST_PROXY=true dan HOST=127.0.0.1 di .env AwanDrive.
+# AwanDrive membaca IP klien dari entri X-Forwarded-For paling kanan (yang ditambahkan Nginx),
+# jadi header palsu dari klien tidak bisa mengakali pembatasan login. Bila Nginx sendiri berada
+# di belakang Cloudflare (awan oranye), set TRUST_PROXY=2.
 server {
     listen 80;
     server_name drive.contohdomain.com;

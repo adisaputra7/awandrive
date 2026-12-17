@@ -75,6 +75,17 @@
   --cat-folder-bg: #3a2c0c; --cat-image-bg: #0e3326; --cat-media-bg: #2a1f4d; --cat-data-bg: #0b3340; --cat-document-bg: #142a52;
 }
 
+/* Public share pages don't load app.js (which sets data-theme), so they follow the OS setting. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #0b1120; --surface: #111a2e; --surface-2: #17223a; --surface-3: #1e2b47;
+    --border: #223050; --border-strong: #31436a; --text: #e6ecf7; --text-2: #c3cee3; --muted: #8b9bb8;
+    --primary: #4f8cff; --primary-hover: #6b9fff; --primary-soft: #1a2c52; --primary-text: #9ec0ff; --on-primary: #06102a;
+    --warning: #fbbf24; --warning-soft: #33280f; --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
+  }
+}
+
 /* -------------------------------------------------------------------- base */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { height: 100%; }
@@ -566,6 +577,18 @@ dialog.dlg-xl { width: min(1120px, calc(100vw - 24px)); height: min(880px, calc(
 .up-item.error .up-sub { color: var(--danger); }
 .up-item .up-act { grid-row: 1 / span 2; grid-column: 3; }
 .up-item.done .up-act { color: var(--success); }
+.up-item .up-retry { color: var(--primary-text); }
+.uploads-head .up-total { font-weight: 600; font-size: var(--fs-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.uploads-progress { height: 3px; background: var(--surface-3); }
+.uploads-progress > span { display: block; height: 100%; width: 0; background: var(--primary); transition: width 0.2s linear; }
+.uploads-more { padding: 10px 16px; font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--border); }
+
+/* ------------------------------------------------------------ offline banner */
+.net-banner {
+  position: fixed; top: 10px; left: 50%; transform: translateX(-50%); z-index: 95; display: flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 99px; background: var(--warning-soft); color: var(--warning); border: 1px solid var(--border);
+  font-size: var(--fs-sm); font-weight: 600; box-shadow: var(--shadow); max-width: calc(100vw - 24px);
+}
 
 /* ----------------------------------------------------------- misc / tables */
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-lg); }
@@ -613,6 +636,15 @@ dialog.dlg-xl { width: min(1120px, calc(100vw - 24px)); height: min(880px, calc(
 .share-actions { display: flex; justify-content: flex-end; }
 .share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .share-row { display: flex; align-items: center; gap: 12px; padding: 8px 8px 8px 12px; min-height: 48px; border-radius: var(--r); background: var(--surface-2); font-size: var(--fs-sm); }
+a.share-row { color: var(--text); text-decoration: none; }
+a.share-row:hover, .share-row a:hover { background: var(--surface-3); }
+.share-row a.grow { color: var(--text); text-decoration: none; border-radius: var(--r-sm); }
+.share-row a.grow:hover { text-decoration: underline; background: none; }
+.share-crumbs { font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.share-crumbs a { color: var(--primary-text); text-decoration: none; }
+.share-crumbs a:hover { text-decoration: underline; }
+.share-crumbs [aria-current] { color: var(--text); font-weight: 600; }
+.nowrap { white-space: nowrap; }
 .share-foot { text-align: center; font-size: var(--fs-xs); color: var(--muted); }
 .share-empty { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 16px; color: var(--muted); }
 .share-empty h1 { color: var(--text); }

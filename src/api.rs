@@ -2,8 +2,8 @@
 
 use crate::auth::{self, AdminUser, CurrentUser};
 use crate::db::{self, Item, NewItem, User};
-use crate::files::{self, disk_path};
-use crate::util::{is_valid_id, now_ms, random_token, sanitize_name, ApiError, ApiResult};
+use crate::files;
+use crate::util::{self, is_valid_id, now_ms, random_token, sanitize_name, ApiError, ApiResult};
 use crate::AppState;
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::header::{SET_COOKIE, USER_AGENT};
@@ -11,18 +11,13 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rusqlite::params;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 type JsonResult = ApiResult<Json<Value>>;
-
-async fn remove_disk_files(state: &AppState, files: Vec<String>) {
-    for f in files {
-        let _ = tokio::fs::remove_file(disk_path(state, &f)).await;
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Health & auth
@@ -113,7 +108,7 @@ pub async fn register(
         return Err(ApiError::forbidden("Permintaan lintas situs ditolak."));
     }
     let ip = auth::client_ip(&state, &headers, peer.ip());
-    let ip_key = format!("reg:{ip}");
+    let ip_key = format!("reg:{}", auth::ip_rate_key(&ip));
     if let Some(wait) = state.limiter.check(&ip_key, 10) {
         return Err(auth::too_many(wait));
     }
@@ -121,8 +116,9 @@ pub async fn register(
     let email = normalize_email(&body.email)?;
     auth::validate_password(&body.password)?;
 
+    let allow = state.cfg.allow_registration;
     let count = state.db.call(|c| Ok(db::user_count(c)?)).await?;
-    if !state.cfg.allow_registration && count > 0 {
+    if !allow && count > 0 {
         return Err(ApiError::forbidden("Pendaftaran pengguna baru dinonaktifkan oleh administrator."));
     }
     state.limiter.record_failure(&ip_key); // counts registrations per IP to slow down abuse
@@ -132,6 +128,11 @@ pub async fn register(
     let user = state
         .db
         .call(move |c| {
+            // Re-checked under the DB lock: with registration closed, only the very first account
+            // may still be created, even if several setup requests race each other.
+            if !allow && db::user_count(c)? > 0 {
+                return Err(ApiError::forbidden("Pendaftaran pengguna baru dinonaktifkan oleh administrator."));
+            }
             if db::find_user_by_email(c, &email)?.is_some() {
                 return Err(ApiError::new(StatusCode::CONFLICT, "Email tersebut sudah terdaftar."));
             }
@@ -180,7 +181,7 @@ pub async fn login(
     }
     let ip = auth::client_ip(&state, &headers, peer.ip());
     let email = body.email.trim().to_lowercase();
-    let ip_key = format!("ip:{ip}");
+    let ip_key = format!("ip:{}", auth::ip_rate_key(&ip));
     let email_key = format!("email:{email}");
     if let Some(wait) = state.limiter.check(&ip_key, 30).or_else(|| state.limiter.check(&email_key, 8)) {
         return Err(auth::too_many(wait));
@@ -337,12 +338,27 @@ pub async fn logout_others(State(state): State<Arc<AppState>>, cu: CurrentUser) 
 // Items
 // ---------------------------------------------------------------------------
 
-pub async fn list_items(State(state): State<Arc<AppState>>, cu: CurrentUser) -> ApiResult<Response> {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ItemList {
+    items: Vec<Item>,
+    used_bytes: i64,
+    quota_bytes: i64,
+}
+
+/// The whole drive in one response (the client derives every view from it). Serialised straight
+/// from the structs, without an intermediate `serde_json::Value` tree, and gzip-streamed.
+pub async fn list_items(
+    State(state): State<Arc<AppState>>,
+    cu: CurrentUser,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    // Queries run one at a time on the database thread anyway, so waiting here costs no throughput
+    // and caps how many full lists sit in memory at once.
+    let _permit = state.list_permits.acquire().await.map_err(|_| ApiError::internal())?;
     let uid = cu.user.id.clone();
     let (items, used) = state.db.call(move |c| Ok((db::list_items(c, &uid)?, db::used_bytes(c, &uid)?))).await?;
-    Ok(files::no_store(
-        Json(json!({ "items": items, "usedBytes": used, "quotaBytes": cu.user.quota_bytes })).into_response(),
-    ))
+    util::json_response(&headers, ItemList { items, used_bytes: used, quota_bytes: cu.user.quota_bytes }).await
 }
 
 #[derive(Deserialize)]
@@ -424,6 +440,9 @@ fn apply_patch(c: &rusqlite::Connection, uid: &str, item: &mut Item, p: &PatchIt
             item.category = k.category.to_string();
             item.mime_type = k.mime.to_string();
         }
+        if n != item.name {
+            item.updated_at = now; // "modified" tracks content and name, not stars, shares or moves
+        }
         item.name = n;
     }
     if let Some(target) = &p.parent_id {
@@ -436,6 +455,9 @@ fn apply_patch(c: &rusqlite::Connection, uid: &str, item: &mut Item, p: &PatchIt
             if item.is_folder() && db::is_inside(c, uid, &item.id, t)? {
                 return Err(ApiError::bad_request("Tidak dapat memindahkan folder ke dalam dirinya sendiri."));
             }
+            if db::in_trash(c, uid, t)? {
+                return Err(ApiError::bad_request("Folder tujuan tidak valid."));
+            }
         }
         item.parent_id = target;
     }
@@ -446,10 +468,11 @@ fn apply_patch(c: &rusqlite::Connection, uid: &str, item: &mut Item, p: &PatchIt
         item.trashed = t;
         item.trashed_at = if t { Some(now) } else { None };
         if !t {
+            // Restoring into a folder that is itself (or anywhere above) in the trash would leave the
+            // item invisible, so it goes back to the drive root instead.
             if let Some(pid) = item.parent_id.clone() {
-                match db::get_item(c, &pid, uid)? {
-                    Some(parent) if !parent.trashed => {}
-                    _ => item.parent_id = None,
+                if db::get_item(c, &pid, uid)?.is_none() || db::in_trash(c, uid, &pid)? {
+                    item.parent_id = None;
                 }
             }
         }
@@ -469,7 +492,6 @@ fn apply_patch(c: &rusqlite::Connection, uid: &str, item: &mut Item, p: &PatchIt
     if let Some(days) = p.share_expires_days {
         item.share_expires_at = if days > 0 { Some(now + days.min(3650) * 86_400_000) } else { None };
     }
-    item.updated_at = now;
     Ok(())
 }
 
@@ -506,11 +528,11 @@ pub async fn delete_item(State(state): State<Arc<AppState>>, cu: CurrentUser, Pa
             if db::get_item(c, &id, &uid)?.is_none() {
                 return Err(ApiError::not_found("Item tidak ditemukan."));
             }
-            let (n, files) = db::delete_items(c, &uid, &[id])?;
-            Ok((n, files, db::used_bytes(c, &uid)?))
+            let d = db::delete_items(c, &uid, &[id])?;
+            Ok((d.ids.len(), d.files, db::used_bytes(c, &uid)?))
         })
         .await?;
-    remove_disk_files(&state, files).await;
+    files::remove_blobs(&state, files).await;
     Ok(Json(json!({ "removed": removed, "usedBytes": used })))
 }
 
@@ -520,11 +542,11 @@ pub async fn empty_trash(State(state): State<Arc<AppState>>, cu: CurrentUser) ->
         .db
         .call(move |c| {
             let ids = db::trashed_ids(c, &uid)?;
-            let (n, files) = db::delete_items(c, &uid, &ids)?;
-            Ok((n, files, db::used_bytes(c, &uid)?))
+            let d = db::delete_items(c, &uid, &ids)?;
+            Ok((d.ids.len(), d.files, db::used_bytes(c, &uid)?))
         })
         .await?;
-    remove_disk_files(&state, files).await;
+    files::remove_blobs(&state, files).await;
     Ok(Json(json!({ "removed": removed, "usedBytes": used })))
 }
 
@@ -542,14 +564,16 @@ pub async fn bulk(State(state): State<Arc<AppState>>, cu: CurrentUser, Json(b): 
     }
     let uid = cu.user.id.clone();
     let action = b.action.clone();
-    let (changed, files, used) = state
+    // Returns exactly what changed (updated items / removed ids) so the client can patch its local
+    // state instead of re-downloading the whole drive after every action.
+    let (items, removed, files, used) = state
         .db
         .call(move |c| {
             if action == "delete" {
                 let owned: Vec<String> =
                     b.ids.iter().filter(|id| matches!(db::get_item(c, id, &uid), Ok(Some(_)))).cloned().collect();
-                let (n, files) = db::delete_items(c, &uid, &owned)?;
-                return Ok((n, files, db::used_bytes(c, &uid)?));
+                let d = db::delete_items(c, &uid, &owned)?;
+                return Ok((Vec::new(), d.ids, d.files, db::used_bytes(c, &uid)?));
             }
             let patch = match action.as_str() {
                 "trash" => PatchItem { trashed: Some(true), ..Default::default() },
@@ -560,19 +584,20 @@ pub async fn bulk(State(state): State<Arc<AppState>>, cu: CurrentUser, Json(b): 
                 _ => return Err(ApiError::bad_request("Aksi tidak dikenal.")),
             };
             let tx = c.transaction()?;
-            let mut n = 0;
+            let mut items = Vec::with_capacity(b.ids.len());
             for id in &b.ids {
                 let Some(mut item) = db::get_item(&tx, id, &uid)? else { continue };
                 apply_patch(&tx, &uid, &mut item, &patch)?;
                 db::save_item(&tx, &item)?;
-                n += 1;
+                items.push(item);
             }
             tx.commit()?;
-            Ok((n, Vec::new(), db::used_bytes(c, &uid)?))
+            Ok((items, Vec::new(), Vec::new(), db::used_bytes(c, &uid)?))
         })
         .await?;
-    remove_disk_files(&state, files).await;
-    Ok(Json(json!({ "ok": true, "changed": changed, "usedBytes": used })))
+    files::remove_blobs(&state, files).await;
+    let changed = items.len() + removed.len();
+    Ok(Json(json!({ "ok": true, "changed": changed, "items": items, "removed": removed, "usedBytes": used })))
 }
 
 #[derive(Deserialize)]
@@ -580,30 +605,59 @@ pub struct SearchQuery {
     q: String,
 }
 
+/// Sets a flag when dropped: lets blocking work notice that the client went away.
+struct CancelOnDrop(Arc<AtomicBool>);
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+const SEARCH_FILE_MAX: i64 = 512 * 1024;
+
 /// Full-text search inside text documents (names/descriptions are filtered client-side instantly).
+/// Bounded three ways so it can't starve the server: a global concurrency limit, a per-request
+/// read budget, and cancellation as soon as the client aborts (e.g. the user keeps typing).
 pub async fn search(State(state): State<Arc<AppState>>, cu: CurrentUser, Query(sq): Query<SearchQuery>) -> JsonResult {
     let needle = sq.q.trim().to_lowercase();
-    if needle.chars().count() < 2 {
+    if needle.chars().count() < 2 || needle.len() > 200 {
         return Ok(Json(json!({ "ids": [] })));
     }
+    let _permit = state.search_permits.acquire().await.map_err(|_| ApiError::internal())?;
     let uid = cu.user.id.clone();
-    let items = state.db.call(move |c| Ok(db::list_items(c, &uid)?)).await?;
+    let candidates: Vec<(String, String, i64)> = state
+        .db
+        .call(move |c| {
+            let mut stmt = c.prepare_cached(
+                "SELECT id, name, disk_filename, size FROM items
+                 WHERE owner_id = ?1 AND kind = 'file' AND trashed = 0 AND disk_filename IS NOT NULL AND size <= ?2
+                 ORDER BY updated_at DESC",
+            )?;
+            let rows = stmt
+                .query_map(params![uid, SEARCH_FILE_MAX], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
+                })?
+                .filter_map(Result::ok)
+                .filter(|(_, name, _, _)| crate::mime::detect(name).text)
+                .map(|(id, _, disk, size)| (id, disk, size))
+                .collect();
+            Ok(rows)
+        })
+        .await?;
     let uploads = state.cfg.uploads_dir.clone();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(cancelled.clone());
     let ids = tokio::task::spawn_blocking(move || {
         let mut out = Vec::new();
         let mut budget: i64 = 64 * 1024 * 1024;
-        for it in items.iter().filter(|i| !i.trashed && !i.is_folder()) {
-            if budget <= 0 || out.len() >= 200 {
+        for (id, disk, size) in candidates {
+            if budget <= 0 || out.len() >= 200 || cancelled.load(Ordering::Relaxed) {
                 break;
             }
-            if !crate::mime::detect(&it.name).text || it.size > 512 * 1024 {
-                continue;
-            }
-            let Some(disk) = &it.disk_filename else { continue };
-            budget -= it.size;
-            if let Some(text) = files::read_text_for_search(&uploads.join(disk), 512 * 1024) {
+            budget -= size;
+            if let Some(text) = files::read_text_for_search(&uploads.join(&disk), SEARCH_FILE_MAX as u64) {
                 if text.contains(&needle) {
-                    out.push(it.id.clone());
+                    out.push(id);
                 }
             }
         }
@@ -663,7 +717,10 @@ pub async fn admin_create_user(
     let email = normalize_email(&b.email)?;
     auth::validate_password(&b.password)?;
     let role = if b.role.as_deref() == Some("admin") { "admin" } else { "user" };
-    let quota = b.quota_mb.map(|m| m.max(10) * 1024 * 1024).unwrap_or(state.cfg.default_quota_bytes);
+    let quota = b
+        .quota_mb
+        .map(|m| m.clamp(10, crate::config::MAX_QUOTA_MB) * 1024 * 1024)
+        .unwrap_or(state.cfg.default_quota_bytes);
     let hash = auth::hash_password(&state, b.password).await?;
     let uploads = state.cfg.uploads_dir.clone();
     let user = state
@@ -717,7 +774,7 @@ pub async fn admin_patch_user(
                 u.role = if r == "admin" { "admin".into() } else { "user".into() };
             }
             if let Some(q) = b.quota_mb {
-                u.quota_bytes = q.max(10) * 1024 * 1024;
+                u.quota_bytes = q.clamp(10, crate::config::MAX_QUOTA_MB) * 1024 * 1024;
             }
             if let Some(d) = b.disabled {
                 if is_self && d {
@@ -769,6 +826,6 @@ pub async fn admin_delete_user(
             Ok(files)
         })
         .await?;
-    remove_disk_files(&state, files).await;
+    files::remove_blobs(&state, files).await;
     Ok(Json(json!({ "ok": true })))
 }
