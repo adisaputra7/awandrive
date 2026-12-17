@@ -1,206 +1,158 @@
 # Panduan Instalasi di PC / Laptop Sendiri
 
-Panduan ini untuk Anda yang ingin menjalankan **AwanDrive** di komputer pribadi — **Windows**, **macOS**, atau **Linux** — misalnya sebagai *cloud* rumahan, penyimpanan file kantor kecil di jaringan lokal (LAN), atau sekadar mencoba sebelum dipasang di server.
+Jalankan **AwanDrive** di komputer pribadi — **Windows**, **macOS**, atau **Linux** — sebagai cloud rumahan, penyimpanan file kantor kecil di jaringan lokal, atau sekadar mencoba sebelum dipasang di server.
 
 > [!TIP]
-> AwanDrive **tidak punya dependensi eksternal**. Anda tidak perlu menjalankan `npm install` — cukup Node.js 18 atau lebih baru.
+> AwanDrive 2 hanyalah **satu file program (±3,5 MB)**. Tidak perlu memasang Node.js, database, atau apa pun. RAM yang dipakai hanya sekitar **5–15 MB**.
 
 **Daftar isi**
 
-- [Persyaratan](#persyaratan)
-- [Windows](#windows)
-- [macOS](#macos)
-- [Linux (Ubuntu / Debian / Fedora / Arch)](#linux-ubuntu--debian--fedora--arch)
-- [Alternatif: Docker Desktop](#alternatif-docker-desktop)
-- [Akses dari HP / Laptop Lain di Jaringan yang Sama](#akses-dari-hp--laptop-lain-di-jaringan-yang-sama)
-- [Menjalankan Otomatis Saat Komputer Menyala](#menjalankan-otomatis-saat-komputer-menyala)
-- [Akses dari Internet Tanpa IP Publik](#akses-dari-internet-tanpa-ip-publik)
-- [Pembaruan & Backup](#pembaruan--backup)
-- [Pemecahan Masalah](#pemecahan-masalah)
+- [Cara 1 — Unduh program siap pakai (paling mudah)](#cara-1--unduh-program-siap-pakai-paling-mudah)
+  - [Windows](#windows)
+  - [macOS](#macos)
+  - [Linux](#linux)
+- [Cara 2 — Docker Desktop](#cara-2--docker-desktop)
+- [Cara 3 — Kompilasi dari kode sumber](#cara-3--kompilasi-dari-kode-sumber)
+- [Langkah pertama setelah terpasang](#langkah-pertama-setelah-terpasang)
+- [Akses dari HP / laptop lain di Wi-Fi yang sama](#akses-dari-hp--laptop-lain-di-wi-fi-yang-sama)
+- [Menyala otomatis saat komputer hidup](#menyala-otomatis-saat-komputer-hidup)
+- [Akses dari internet tanpa IP publik](#akses-dari-internet-tanpa-ip-publik)
+- [Pengaturan, pembaruan & backup](#pengaturan-pembaruan--backup)
+- [Pemecahan masalah](#pemecahan-masalah)
 
 ---
 
-## Persyaratan
+## Cara 1 — Unduh program siap pakai (paling mudah)
 
-| Komponen | Minimum | Catatan |
-| -------- | ------- | ------- |
-| Sistem operasi | Windows 10/11, macOS 12+, Linux 64-bit | Raspberry Pi OS (64-bit) juga bisa |
-| Node.js | **18.x atau lebih baru** (disarankan versi LTS terbaru) | Unduh di [nodejs.org](https://nodejs.org/) |
-| RAM | 256 MB kosong | Unggahan dialirkan (*streaming*) langsung ke disk |
-| Disk | Sesuai kebutuhan file Anda | File tersimpan di folder `data/` |
-| Git | Opsional | Bisa juga unduh ZIP dari GitHub |
+Buka halaman **[Releases](https://github.com/adisaputra7/awandrive/releases/latest)** lalu unduh file sesuai sistem Anda:
 
----
+| Sistem | File |
+| ------ | ---- |
+| Windows 10/11 (64-bit) | `awandrive-x86_64-pc-windows-msvc.zip` |
+| macOS Apple Silicon (M1/M2/M3/M4) | `awandrive-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `awandrive-x86_64-apple-darwin.tar.gz` |
+| Linux 64-bit (PC, server) | `awandrive-x86_64-unknown-linux-musl.tar.gz` |
+| Linux ARM64 (Raspberry Pi 4/5 64-bit, STB armbian) | `awandrive-aarch64-unknown-linux-musl.tar.gz` |
 
-## Windows
+### Windows
 
-### 1. Pasang Node.js
+1. Ekstrak file `.zip` ke folder, misalnya `C:\AwanDrive`.
+2. Klik dua kali **`awandrive.exe`**.
+   - Jika muncul *"Windows protected your PC"*, klik **More info → Run anyway** (program belum ditandatangani digital).
+   - Jika Windows Firewall bertanya, centang **Private networks** agar bisa diakses dari HP di Wi-Fi rumah.
+3. Jendela hitam akan menampilkan:
 
-1. Buka [nodejs.org](https://nodejs.org/) lalu unduh installer **LTS** (`.msi`).
-2. Jalankan installer, klik **Next** sampai selesai (biarkan opsi *Add to PATH* tercentang).
-3. Buka **PowerShell** atau **Command Prompt**, lalu cek:
-
-   ```powershell
-   node -v
+   ```text
+   ====================================================
+    AwanDrive 2.0.0 aktif
+    Buka      : http://localhost:3000
+    Data      : C:\AwanDrive\data
+   ====================================================
    ```
 
-   Pastikan muncul `v18.x.x` atau lebih tinggi.
+4. Buka **http://localhost:3000** di browser. Biarkan jendela hitam tetap terbuka selama AwanDrive dipakai (tutup jendela = server berhenti).
 
-   Alternatif dengan **winget**:
-
-   ```powershell
-   winget install OpenJS.NodeJS.LTS
-   ```
-
-### 2. Unduh AwanDrive
-
-**Dengan Git:**
+Lewat PowerShell juga bisa:
 
 ```powershell
-git clone https://github.com/adisaputra7/awandrive.git
-cd awandrive
+cd C:\AwanDrive
+.\awandrive.exe
 ```
 
-**Tanpa Git:** buka https://github.com/adisaputra7/awandrive → tombol hijau **Code** → **Download ZIP**, ekstrak, lalu buka folder hasil ekstrak di PowerShell (klik kanan di folder → *Open in Terminal*).
-
-### 3. (Opsional) Salin file konfigurasi
-
-```powershell
-copy .env.example .env
-```
-
-Buka `.env` dengan Notepad bila ingin mengubah port, kuota, atau batas unggah. Tanpa `.env` pun aplikasi tetap jalan dengan pengaturan bawaan.
-
-### 4. Jalankan
-
-```powershell
-npm start
-```
-
-Jika berhasil, akan muncul:
-
-```text
-====================================================
- AwanDrive Self-Hosted Cloud Server Aktif!
- URL Lokal : http://0.0.0.0:3000
- Data Dir  : C:\Users\Anda\awandrive\data
-====================================================
-```
-
-Buka browser ke **http://localhost:3000**, klik **Daftar Akun**, dan buat akun pertama — akun ini otomatis menjadi **admin**.
-
-> [!NOTE]
-> Saat pertama kali dijalankan, Windows Defender Firewall mungkin menanyakan izin akses jaringan untuk Node.js. Pilih **Private networks** jika ingin AwanDrive bisa diakses dari HP/laptop lain di Wi‑Fi rumah.
-
-Untuk menghentikan server, tekan `Ctrl + C` di jendela terminal.
-
----
-
-## macOS
-
-### 1. Pasang Node.js
-
-Pilih salah satu:
+### macOS
 
 ```bash
-# Dengan Homebrew (disarankan)
-brew install node
-
-# Atau unduh installer .pkg dari https://nodejs.org/
+cd ~/Downloads
+tar -xzf awandrive-aarch64-apple-darwin.tar.gz      # atau x86_64 untuk Mac Intel
+mkdir -p ~/AwanDrive && mv awandrive ~/AwanDrive/
+cd ~/AwanDrive
+xattr -d com.apple.quarantine awandrive 2>/dev/null  # izinkan program yang diunduh dari internet
+./awandrive
 ```
 
-Cek versinya:
+Buka **http://localhost:3000**. Jika macOS bertanya *"accept incoming network connections?"*, pilih **Allow**.
+
+### Linux
 
 ```bash
-node -v
+curl -fsSLO https://github.com/adisaputra7/awandrive/releases/latest/download/awandrive-x86_64-unknown-linux-musl.tar.gz
+tar -xzf awandrive-x86_64-unknown-linux-musl.tar.gz
+mkdir -p ~/awandrive && mv awandrive ~/awandrive/ && cd ~/awandrive
+./awandrive
 ```
 
-### 2. Unduh & jalankan
-
-```bash
-git clone https://github.com/adisaputra7/awandrive.git
-cd awandrive
-cp .env.example .env      # opsional
-npm start
-```
-
-Buka **http://localhost:3000** lalu daftarkan akun admin pertama.
-
-> [!NOTE]
-> macOS mungkin menampilkan dialog *"Do you want the application node to accept incoming network connections?"* — pilih **Allow** agar bisa diakses dari perangkat lain di jaringan lokal.
-
----
-
-## Linux (Ubuntu / Debian / Fedora / Arch)
-
-### 1. Pasang Node.js
-
-```bash
-# Ubuntu / Debian (Node.js 20 LTS dari NodeSource)
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs git
-
-# Fedora
-sudo dnf install -y nodejs git
-
-# Arch / Manjaro
-sudo pacman -S nodejs npm git
-```
-
-### 2. Unduh & jalankan
-
-```bash
-git clone https://github.com/adisaputra7/awandrive.git
-cd awandrive
-cp .env.example .env      # opsional
-npm start
-```
-
-Buka **http://localhost:3000**.
+Biner Linux bersifat *static* (musl), jadi berjalan di distro apa pun: Ubuntu, Debian, Fedora, Arch, Alpine, Raspberry Pi OS 64-bit, dll.
 
 > [!TIP]
-> Ingin AwanDrive jalan permanen di Linux (auto-start saat boot)? Gunakan installer systemd di [INSTALL-SERVER.md](./INSTALL-SERVER.md#opsi-b--installer-otomatis-ubuntu--debian) — skrip yang sama juga bekerja di PC desktop Ubuntu/Debian.
+> Ingin AwanDrive berjalan permanen di Linux (otomatis menyala saat boot)? Gunakan installer di [INSTALL-SERVER.md](./INSTALL-SERVER.md) — cocok juga untuk PC desktop.
 
 ---
 
-## Alternatif: Docker Desktop
+## Cara 2 — Docker Desktop
 
-Jika Anda sudah memakai [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) atau Docker Engine (Linux):
+Jika sudah memakai [Docker Desktop](https://www.docker.com/products/docker-desktop/) (Windows/macOS) atau Docker Engine (Linux):
 
 ```bash
 git clone https://github.com/adisaputra7/awandrive.git
 cd awandrive
-cp .env.example .env          # Windows PowerShell: copy .env.example .env
 docker compose up -d --build
 ```
 
-Buka **http://localhost:3000**. Data tersimpan di folder `./data` di dalam folder proyek.
-
-Perintah berguna:
+Buka **http://localhost:3000**. Data tersimpan di folder `./data`. Image akhir hanya ±15 MB.
 
 ```bash
 docker compose logs -f        # melihat log
 docker compose down           # menghentikan
-docker compose up -d --build  # menjalankan ulang setelah update kode
+git pull && docker compose up -d --build   # memperbarui
 ```
 
 ---
 
-## Akses dari HP / Laptop Lain di Jaringan yang Sama
+## Cara 3 — Kompilasi dari kode sumber
 
-Secara bawaan AwanDrive mendengarkan di `HOST=0.0.0.0`, artinya bisa diakses dari perangkat lain di Wi‑Fi/LAN yang sama.
+Untuk pengembang atau arsitektur yang tidak tersedia di Releases.
+
+1. Pasang Rust: https://rustup.rs (Windows: unduh `rustup-init.exe`; macOS/Linux: `curl https://sh.rustup.rs -sSf | sh`).
+2. Kompilasi & jalankan:
+
+   ```bash
+   git clone https://github.com/adisaputra7/awandrive.git
+   cd awandrive
+   cargo build --release
+   ./target/release/awandrive          # Windows: .\target\release\awandrive.exe
+   ```
+
+Kompilasi pertama memerlukan beberapa menit dan RAM ±1 GB; hasilnya satu file `awandrive` yang bisa disalin ke mana saja.
+
+---
+
+## Langkah pertama setelah terpasang
+
+1. Buka AwanDrive di browser. Halaman **"Siapkan server Anda"** akan muncul.
+2. Buat akun — **akun pertama otomatis menjadi administrator**.
+3. Seret file dari komputer ke jendela browser untuk mengunggah, atau klik **Baru**.
+4. Jika ada anggota keluarga/tim lain, tambahkan akun mereka lewat **Avatar → Kelola pengguna**, lalu tutup pendaftaran publik (`ALLOW_REGISTRATION=false`).
+5. Tekan **`?`** untuk melihat semua pintasan keyboard.
+
+<p align="center"><img src="images/login.png" alt="Halaman masuk" width="720"></p>
+
+---
+
+## Akses dari HP / laptop lain di Wi-Fi yang sama
+
+Secara bawaan AwanDrive mendengarkan di `HOST=0.0.0.0`, artinya bisa dibuka dari perangkat lain di jaringan yang sama.
 
 1. Cari alamat IP lokal komputer Anda:
 
    | OS | Perintah |
    | -- | -------- |
-   | Windows | `ipconfig` → lihat **IPv4 Address** (mis. `192.168.1.10`) |
+   | Windows | `ipconfig` → **IPv4 Address** (mis. `192.168.1.10`) |
    | macOS | `ipconfig getifaddr en0` |
    | Linux | `hostname -I` |
 
-2. Dari HP atau laptop lain, buka `http://192.168.1.10:3000` (ganti dengan IP Anda).
-
-3. Jika tidak bisa terbuka, pastikan firewall mengizinkan port `3000`:
+2. Dari HP, buka `http://192.168.1.10:3000`. Tampilan otomatis menyesuaikan layar HP.
+3. Di HP, gunakan menu browser **"Tambahkan ke layar utama"** agar AwanDrive tampil seperti aplikasi.
+4. Jika tidak bisa terbuka, izinkan port 3000 di firewall:
 
    ```powershell
    # Windows (PowerShell sebagai Administrator)
@@ -208,75 +160,84 @@ Secara bawaan AwanDrive mendengarkan di `HOST=0.0.0.0`, artinya bisa diakses dar
    ```
 
    ```bash
-   # Ubuntu dengan UFW
-   sudo ufw allow 3000/tcp
+   sudo ufw allow 3000/tcp    # Ubuntu
    ```
 
 > [!IMPORTANT]
-> Jika hanya ingin diakses dari komputer itu sendiri, ubah `HOST=127.0.0.1` di file `.env`.
+> Ingin hanya bisa diakses dari komputer itu sendiri? Buat file `.env` di folder AwanDrive berisi `HOST=127.0.0.1`.
 
 ---
 
-## Menjalankan Otomatis Saat Komputer Menyala
+## Menyala otomatis saat komputer hidup
 
-### Windows — dengan PM2
+### Windows — Task Scheduler
 
-```powershell
-npm install -g pm2 pm2-windows-startup
-cd C:\path\ke\awandrive
-pm2 start src/server.js --name awandrive
-pm2 save
-pm2-startup install
+1. Buka **Task Scheduler** → **Create Basic Task…** → nama: `AwanDrive`.
+2. Trigger: **When I log on** (atau *When the computer starts*).
+3. Action: **Start a program** → Program: `C:\AwanDrive\awandrive.exe`, **Start in**: `C:\AwanDrive`.
+4. Centang **Open the Properties dialog** → aktifkan **Run whether user is logged on or not** & **Hidden** agar tidak ada jendela.
+
+### macOS — launchd
+
+Buat file `~/Library/LaunchAgents/id.awandrive.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>id.awandrive</string>
+  <key>ProgramArguments</key><array><string>/Users/NAMA_ANDA/AwanDrive/awandrive</string></array>
+  <key>WorkingDirectory</key><string>/Users/NAMA_ANDA/AwanDrive</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+</dict></plist>
 ```
 
-### macOS — dengan PM2 atau launchd
+Lalu aktifkan: `launchctl load ~/Library/LaunchAgents/id.awandrive.plist`
 
-```bash
-npm install -g pm2
-cd ~/awandrive
-pm2 start src/server.js --name awandrive
-pm2 save
-pm2 startup        # jalankan perintah sudo yang ditampilkan
-```
+### Linux — systemd
 
-### Linux — dengan systemd
-
-Gunakan skrip `sudo bash deploy/install-vps.sh` (lihat [INSTALL-SERVER.md](./INSTALL-SERVER.md)), atau PM2 seperti di atas.
-
-> [!NOTE]
-> PM2 menjalankan server dari folder proyek, sehingga file `.env` dan folder `data/` dibaca dari folder tersebut. Pastikan Anda `cd` ke folder AwanDrive sebelum `pm2 start`.
+Gunakan installer: `curl -fsSL https://raw.githubusercontent.com/adisaputra7/awandrive/main/deploy/install.sh | sudo bash` (lihat [INSTALL-SERVER.md](./INSTALL-SERVER.md)).
 
 ---
 
-## Akses dari Internet Tanpa IP Publik
+## Akses dari internet tanpa IP publik
 
-Kebanyakan koneksi internet rumahan tidak memiliki IP publik (CGNAT). Cara termudah agar AwanDrive di PC bisa diakses dari mana saja:
+Kebanyakan internet rumahan tidak punya IP publik. Pilihan termudah:
 
-**Cloudflare Tunnel (gratis, otomatis HTTPS):**
+**Tailscale (privat, gratis)** — pasang [Tailscale](https://tailscale.com/) di PC & HP, lalu buka `http://nama-pc:3000` dari mana saja. Hanya perangkat Anda yang bisa mengakses.
+
+**Cloudflare Tunnel (publik, HTTPS otomatis)**:
 
 ```bash
-# Uji cepat — mendapatkan URL acak *.trycloudflare.com
-cloudflared tunnel --url http://localhost:3000
+cloudflared tunnel --url http://localhost:3000      # uji cepat: URL acak *.trycloudflare.com
 ```
 
-Untuk domain sendiri yang permanen, ikuti panduan di [INSTALL-SERVER.md → Cloudflare Tunnel](./INSTALL-SERVER.md#cloudflare-tunnel-tanpa-buka-port).
-
-**Alternatif lain:** [Tailscale](https://tailscale.com/) (jaringan privat antar-perangkat Anda) — cukup pasang Tailscale di PC & HP, lalu akses `http://nama-pc:3000`.
+Untuk domain permanen, lihat [INSTALL-SERVER.md → Cloudflare Tunnel](./INSTALL-SERVER.md#cloudflare-tunnel-tanpa-buka-port). Saat memakai tunnel, set `TRUST_PROXY=true` di `.env`.
 
 > [!WARNING]
-> Begitu AwanDrive bisa diakses dari internet, **segera** set `ALLOW_REGISTRATION=false` setelah akun admin dibuat, dan gunakan `JWT_SECRET` acak yang panjang. Lihat [SECURITY.md](../SECURITY.md).
+> Begitu AwanDrive bisa diakses dari internet, segera set `ALLOW_REGISTRATION=false` setelah akun admin dibuat. Lihat [SECURITY.md](../SECURITY.md).
 
 ---
 
-## Pembaruan & Backup
+## Pengaturan, pembaruan & backup
 
-### Memperbarui ke versi terbaru
+### Pengaturan
 
-```bash
-cd awandrive
-git pull
-# lalu jalankan ulang: Ctrl+C → npm start  (atau: pm2 restart awandrive)
+Buat file **`.env`** di folder tempat `awandrive` dijalankan (contoh lengkap: [`.env.example`](../.env.example)):
+
+```ini
+PORT=8080
+DEFAULT_QUOTA_MB=20480
+MAX_UPLOAD_MB=4096
+ALLOW_REGISTRATION=false
 ```
+
+Jalankan ulang AwanDrive setelah mengubah `.env`.
+
+### Memperbarui
+
+Unduh versi terbaru dari Releases dan timpa file `awandrive` / `awandrive.exe` yang lama. Data Anda tidak tersentuh.
 
 ### Backup
 
@@ -284,23 +245,25 @@ Semua data ada di **satu folder**: `data/`
 
 | Isi | Fungsi |
 | --- | ------ |
-| `data/db.json` | Metadata pengguna, folder, dan file |
+| `data/awandrive.db` (+ `-wal`, `-shm`) | Database akun, folder, file, sesi |
 | `data/uploads/` | File fisik hasil unggahan |
-| `data/.jwt_secret` | Kunci sesi login (dibuat otomatis bila `JWT_SECRET` kosong) |
 
-Cukup salin seluruh folder `data/` ke hard disk eksternal / cloud lain. Untuk memulihkan, letakkan kembali folder tersebut lalu jalankan ulang server.
+Hentikan AwanDrive, lalu salin seluruh folder `data/` ke hard disk eksternal atau cloud lain. Untuk memulihkan, letakkan kembali folder tersebut.
+
+> [!NOTE]
+> Pengguna v1 (Node.js): cukup jalankan AwanDrive 2 di folder yang sama. File `data/db.json` lama diimpor otomatis — akun, file, dan tautan berbagi tetap utuh.
 
 ---
 
-## Pemecahan Masalah
+## Pemecahan masalah
 
 | Masalah | Solusi |
 | ------- | ------ |
-| `'node' is not recognized` / `command not found: node` | Node.js belum terpasang atau terminal belum dibuka ulang setelah instalasi. |
-| `Error: listen EADDRINUSE :::3000` | Port 3000 dipakai aplikasi lain. Ubah `PORT=3001` di `.env`. |
-| Tampilan berantakan / ikon tidak muncul | Antarmuka memuat Tailwind CSS & ikon Lucide dari CDN — pastikan browser terhubung ke internet. |
-| Tidak bisa diakses dari HP | Cek IP lokal, pastikan satu jaringan Wi‑Fi, dan izinkan port di firewall. |
-| Lupa kata sandi admin | Hentikan server, buat akun baru dengan mengaktifkan `ALLOW_REGISTRATION=true`, atau hapus `data/db.json` (⚠️ menghapus seluruh metadata). |
-| Unggahan gagal "melebihi batas" | Naikkan `MAX_UPLOAD_MB` atau `DEFAULT_QUOTA_MB` di `.env`, lalu jalankan ulang. |
+| `tidak dapat membuka 0.0.0.0:3000: Address already in use` | Port 3000 dipakai aplikasi lain. Buat `.env` berisi `PORT=3001`. |
+| Windows: jendela langsung tertutup | Jalankan lewat PowerShell (`.\awandrive.exe`) untuk melihat pesan error. |
+| macOS: *"cannot be opened because the developer cannot be verified"* | Jalankan `xattr -d com.apple.quarantine awandrive`, atau klik kanan → **Open**. |
+| Tidak bisa diakses dari HP | Pastikan satu Wi-Fi, gunakan IP lokal (bukan `localhost`), dan izinkan port di firewall. |
+| Lupa kata sandi | Admin lain dapat mengatur ulang lewat **Kelola pengguna**. Jika satu-satunya admin, hubungi panduan di [INSTALL-SERVER.md → Pemecahan masalah](./INSTALL-SERVER.md#pemecahan-masalah). |
+| Unggahan ditolak "melebihi batas" | Naikkan `MAX_UPLOAD_MB` di `.env`, atau kuota akun lewat **Kelola pengguna**. |
 
 Masih bermasalah? Buka [Issue di GitHub](https://github.com/adisaputra7/awandrive/issues).

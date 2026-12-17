@@ -1,18 +1,37 @@
-# Kebijakan Keamanan (Security Policy)
+# Kebijakan Keamanan
 
-## Versi yang Didukung
+## Versi yang didukung
 
-| Versi | Status Dukungan |
-| ----- | --------------- |
-| 1.0.x | Didukung aktif  |
+| Versi | Status |
+| ----- | ------ |
+| 2.x   | ✅ Didukung aktif |
+| 1.x   | ❌ Tidak didukung — segera perbarui (lihat CHANGELOG, v1 memiliki celah stored XSS) |
 
-## Praktik Keamanan Self-Hosted di VPS
+## Desain keamanan AwanDrive 2
 
-1. Selalu jalankan AwanDrive di balik **HTTPS (TLS/SSL)** menggunakan Nginx + Certbot atau Cloudflare Tunnel.
-2. Tetapkan `JWT_SECRET` acak minimal 64 karakter heksadesimal pada `.env`.
-3. Jika VPS hanya dipakai pribadi/internal setelah akun pertama dibuat, ubah `ALLOW_REGISTRATION=false` pada `.env` agar publik tidak dapat mendaftarkan akun baru.
-4. Pastikan folder `DATA_DIR` memiliki izin akses terbatas (`chmod 700`) hanya untuk user sistem `awandrive`.
+| Lapisan | Perlindungan |
+| ------- | ------------ |
+| Bahasa | Rust (aman memori), tanpa `unsafe` di kode aplikasi |
+| Password | Argon2id (m = 19 MiB, t = 2, p = 1), dijalankan di thread pool terbatas agar tidak bisa dipakai untuk DoS memori |
+| Sesi | Token acak 256-bit; hanya hash SHA-256 yang disimpan di database; cookie `HttpOnly; SameSite=Strict` (+ `Secure` di HTTPS); dapat dicabut (logout, ganti password, "keluarkan perangkat lain", admin menonaktifkan akun) |
+| CSRF | Cookie SameSite=Strict + pemeriksaan header `Origin` / `Sec-Fetch-Site` pada setiap request yang mengubah data |
+| Brute force | Pembatasan percobaan login per IP dan per email (jendela 15 menit) |
+| Konten pengguna | Jenis MIME ditentukan server dari ekstensi (tidak percaya klien); HTML/JS/SVG tidak pernah dieksekusi di origin aplikasi; semua respons file memakai `Content-Security-Policy: sandbox`, `nosniff`, dan `Content-Disposition` yang aman |
+| Aplikasi web | CSP ketat (`script-src 'self'`, tanpa CDN pihak ketiga), `X-Frame-Options: DENY`, `Referrer-Policy`, `Cross-Origin-Opener-Policy` |
+| File system | Nama file disanitasi; file fisik disimpan dengan nama acak; tidak ada path traversal |
+| Tautan berbagi | Token acak 144-bit, bisa diberi masa berlaku dan dibuat ulang kapan saja |
+| Server | Unit systemd dengan `ProtectSystem=strict`, `NoNewPrivileges`, `MemoryDenyWriteExecute`, filter syscall, tanpa capability; container Docker berjalan sebagai user non-root |
+| Distribusi | Installer memverifikasi checksum SHA-256 biner rilis |
 
-## Melaporkan Celah Keamanan
+## Praktik terbaik saat self-hosting
 
-Jika Anda menemukan celah keamanan, mohon jangan membuka Issue publik terlebih dahulu. Kirimkan laporan detail melalui fitur **GitHub Security Advisories** ("Report a vulnerability") pada tab *Security* repositori ini.
+1. **Gunakan HTTPS** bila AwanDrive dapat diakses dari internet (installer dengan domain memasang Caddy + Let's Encrypt otomatis).
+2. Setelah akun admin dibuat, set `ALLOW_REGISTRATION=false`. Tambahkan pengguna lewat **Setelan → Pengguna**.
+3. Jika di balik reverse proxy, set `TRUST_PROXY=true` dan `HOST=127.0.0.1` agar rate limiting memakai IP asli klien dan port aplikasi tidak terbuka langsung.
+4. Batasi akses folder data: `chmod 750 /opt/awandrive/data` (installer melakukannya otomatis).
+5. Lakukan backup rutin folder `data/` dan simpan di lokasi lain.
+6. Selalu jalankan versi terbaru — menjalankan ulang installer akan memperbarui biner.
+
+## Melaporkan celah keamanan
+
+Mohon **jangan** membuka Issue publik. Gunakan fitur **GitHub Security Advisories** ("Report a vulnerability") di tab *Security* repositori ini. Sertakan langkah reproduksi dan dampak yang Anda temukan. Kami akan merespons secepatnya.
